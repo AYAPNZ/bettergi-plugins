@@ -1,0 +1,529 @@
+using BetterGenshinImpact.Core.Recognition.OpenCv;
+using BetterGenshinImpact.Core.Recognition.OpenCv.FeatureMatch;
+using BetterGenshinImpact.GameTask.Common.Map.Maps;
+using BetterGenshinImpact.GameTask.Common.Map.Maps.Base;
+using BetterGenshinImpact.GameTask.Common.Map.Maps.Layer;
+using BetterGenshinImpact.Helpers.Extensions;
+using OpenCvSharp;
+using System;
+using System.Collections.Generic;
+
+namespace BetterGI.Plugin.GeminiTeleport;
+
+/// <summary>
+/// 大地图局部区块 SIFT 定位器：
+/// 1. 提瓦特 256 尺度区块限定中心匹配 <see cref="GetBigMapPositionInRange"/>；
+/// 2. 提瓦特 256 尺度区块限定矩形匹配 <see cref="GetBigMapRectInRange"/>（将 ~425ms 全图 KnnMatchRect 压至 ~50ms）；
+/// 3. 非提瓦特独立地图特征子集中心/矩形匹配（含旧日之海 0.5x 快速降采样匹配，避开宿主未赋值的 <c>SceneBaseMap.MapImageBlockWidth</c>）。
+/// </summary>
+internal static class BigMapRegionMatcher
+{
+    /// <summary>
+    /// 通过坐标变换差分精确推算“图像坐标系相对原神 1024 坐标系的缩放比例”（提瓦特 = 2.0，其余 1024 块独立图 = 1.0）。
+    /// </summary>
+    public static double GetMapImageBlockWidthScale(SceneBaseMap? scene)
+    {
+        if (scene is null)
+        {
+            return 0;
+        }
+
+        var p0 = scene.ConvertGenshinMapCoordinatesToImageCoordinates(new Point2f(0, 0));
+        var p1 = scene.ConvertGenshinMapCoordinatesToImageCoordinates(new Point2f(100, 0));
+        var scale = Math.Abs(p0.X - p1.X) / 100.0;
+        return double.IsFinite(scale) && scale > 0 ? scale : 0;
+    }
+
+    /// <summary>
+    /// 提瓦特全图 Lowe 比例检验中心定位（返回 256 尺度图像中心坐标，杜绝黑海/黑雾帧 1-NN 幻觉，失败返回 default）。
+    /// </summary>
+    public static Point2f TryTeyvatFullKnnPosition(SceneBaseMap teyvat, Mat greyBigMapMat)
+    {
+        if (teyvat is null || greyBigMapMat is null || greyBigMapMat.Empty())
+        {
+            return default;
+        }
+
+        var layer = BigMapTeyvat256Layer.GetInstance(teyvat);
+        if (layer.TrainKeyPoints.Length < 7 || layer.TrainDescriptors.Empty())
+        {
+            return default;
+        }
+
+        using var greyResized = ResizeHelper.Resize(greyBigMapMat, 1d / 4);
+        var pos = teyvat.SiftMatcher.KnnMatch(layer.TrainKeyPoints, layer.TrainDescriptors, greyResized);
+        return float.IsFinite(pos.X) && float.IsFinite(pos.Y) && !pos.IsEmpty() ? pos : default;
+    }
+
+    /// <summary>
+    /// 提瓦特局部区块中心定位（返回 256 尺度图像中心坐标；使用 KnnMatch Lowe 比例检验，必要时可启用局部 1-NN 兜底）。
+    /// </summary>
+    public static Point2f GetBigMapPositionInRange(
+        SceneBaseMap teyvat,
+        Mat greyBigMapMat,
+        Point2f genshinCenter,
+        double genshinRadius,
+        double currentZoom = 4.4,
+        bool allowOneNnFallback = false)
+        => GetBigMapPositionInRange(teyvat, greyBigMapMat, genshinCenter, genshinRadius, currentZoom, allowOneNnFallback, out _);
+
+    /// <summary>
+    /// 提瓦特局部区块中心定位（含是否命中 1-NN 兜底标记，供上层对单目 1-NN 施加更严格的漂移门控）。
+    /// </summary>
+    public static Point2f GetBigMapPositionInRange(
+        SceneBaseMap teyvat,
+        Mat greyBigMapMat,
+        Point2f genshinCenter,
+        double genshinRadius,
+        double currentZoom,
+        bool allowOneNnFallback,
+        out bool usedOneNn)
+    {
+        usedOneNn = false;
+        double clampedZoom = double.IsFinite(currentZoom) ? Math.Clamp(currentZoom, 1.5, 6.0) : 4.4;
+        double fetchRadius = genshinRadius > 0 ? Math.Max(genshinRadius, 450.0 * clampedZoom) : 0;
+        if (!TryBuildTeyvatMergedBlock(teyvat, greyBigMapMat, genshinCenter, fetchRadius, out var merged, out _))
+        {
+            return default;
+        }
+
+        using var mergedDescriptor = merged.Descriptor;
+        if (mergedDescriptor is null || mergedDescriptor.Empty() || merged.KeyPointArray.Length < 7)
+        {
+            return default;
+        }
+
+        using var greyResized = ResizeHelper.Resize(greyBigMapMat, 1d / 4);
+        var pos = teyvat.SiftMatcher.KnnMatch(merged.KeyPointArray, mergedDescriptor, greyResized);
+        if (!pos.IsEmpty() || !allowOneNnFallback)
+        {
+            return pos;
+        }
+
+        try
+        {
+            var oneNn = teyvat.SiftMatcher.Match(merged.KeyPointArray, mergedDescriptor, greyResized);
+            if (float.IsFinite(oneNn.X) && float.IsFinite(oneNn.Y) && !oneNn.IsEmpty())
+            {
+                usedOneNn = true;
+                return oneNn;
+            }
+
+            return default;
+        }
+        catch
+        {
+            return default;
+        }
+    }
+
+    /// <summary>
+    /// 提瓦特局部区块矩形定位（返回 256 尺度视野矩形；若几何校验不过则返回 default 由上层降级全图）。
+    /// </summary>
+    public static Rect GetBigMapRectInRange(
+        SceneBaseMap teyvat,
+        Mat greyBigMapMat,
+        Point2f genshinCenter,
+        double genshinRadius,
+        double currentZoom)
+    {
+        double clampedZoom = double.IsFinite(currentZoom) ? Math.Clamp(currentZoom, 1.5, 6.0) : 4.4;
+        double effectiveRadius = Math.Max(genshinRadius, 480.0 * clampedZoom);
+
+        if (!TryBuildTeyvatMergedBlock(teyvat, greyBigMapMat, genshinCenter, effectiveRadius, out var merged, out _))
+        {
+            return default;
+        }
+
+        using var mergedDescriptor = merged.Descriptor;
+        if (mergedDescriptor is null || mergedDescriptor.Empty() || merged.KeyPointArray.Length < 7)
+        {
+            return default;
+        }
+
+        using var greyResized = ResizeHelper.Resize(greyBigMapMat, 1d / 4);
+        var rect256 = teyvat.SiftMatcher.KnnMatchRect(merged.KeyPointArray, mergedDescriptor, greyResized);
+        if (!IsRectGeometricallyValid(
+                rect256,
+                minWidth: 20,
+                minHeight: 12,
+                captureWidth: greyBigMapMat.Width,
+                captureHeight: greyBigMapMat.Height,
+                scaleTo2048: BigMapTeyvat256Layer.BigMap256ScaleTo2048,
+                scene: teyvat,
+                expectedCenterGenshin: genshinCenter,
+                maxCenterDistGenshin: effectiveRadius * 1.25))
+        {
+            return default;
+        }
+
+        return rect256;
+    }
+
+    /// <summary>
+    /// 非提瓦特独立地图局部中心定位（返回本图图像坐标；旧日之海仅走 0.5x 降采样快速通道，未命中直接交由其原生锚点构型处理）。
+    /// </summary>
+    public static Point2f TryNonTeyvatLocalPosition(
+        SceneBaseMap scene,
+        Mat greyBigMapMat,
+        Point2f priorGenshin,
+        double radiusGenshin,
+        double currentZoom = 4.4)
+    {
+        double clampedZoom = double.IsFinite(currentZoom) ? Math.Clamp(currentZoom, 1.5, 6.0) : 4.4;
+        double effectiveRadius = radiusGenshin > 0 ? Math.Max(radiusGenshin, 450.0 * clampedZoom) : 0;
+
+        if (!TryBuildNonTeyvatSubFeatures(scene, priorGenshin, effectiveRadius, minKeyPoints: 7, out var subKps, out var subDesc))
+        {
+            return default;
+        }
+
+        using (subDesc)
+        {
+            return MatchPositionWithDownscaleFallback(
+                scene,
+                subKps,
+                subDesc,
+                greyBigMapMat,
+                allowFullResFallback: scene is not SeaOfBygoneErasMap);
+        }
+    }
+
+    /// <summary>
+    /// 非提瓦特独立地图全图 Lowe 比例检验中心定位（优先 0.5x 降采样提速，使用 KnnMatch 替代宿主 1-NN，防止暗边误匹配反转）。
+    /// </summary>
+    public static Point2f TryNonTeyvatFullKnnPosition(SceneBaseMap scene, Mat greyBigMapMat)
+    {
+        if (scene is null
+            || greyBigMapMat is null
+            || greyBigMapMat.Empty()
+            || scene.Layers.Count == 0)
+        {
+            return default;
+        }
+
+        var layer = scene.Layers[0];
+        if (layer.TrainKeyPoints.Length < 7 || layer.TrainDescriptors.Empty())
+        {
+            return default;
+        }
+
+        return MatchPositionWithDownscaleFallback(
+            scene,
+            layer.TrainKeyPoints,
+            layer.TrainDescriptors,
+            greyBigMapMat,
+            allowFullResFallback: scene is not SeaOfBygoneErasMap);
+    }
+
+    /// <summary>
+    /// 非提瓦特独立地图全图 Lowe 比例检验矩形定位（优先 0.5x 降采样提速，带长宽比合理性校验）。
+    /// </summary>
+    public static Rect TryNonTeyvatFullKnnRect(SceneBaseMap scene, Mat greyBigMapMat)
+    {
+        if (scene is null
+            || greyBigMapMat is null
+            || greyBigMapMat.Empty()
+            || scene.Layers.Count == 0)
+        {
+            return default;
+        }
+
+        var layer = scene.Layers[0];
+        if (layer.TrainKeyPoints.Length < 10 || layer.TrainDescriptors.Empty())
+        {
+            return default;
+        }
+
+        return MatchRectWithDownscaleFallback(
+            scene,
+            layer.TrainKeyPoints,
+            layer.TrainDescriptors,
+            greyBigMapMat,
+            rect => IsRectSizeAndAspectValid(rect, minWidth: 40, minHeight: 25, greyBigMapMat.Width, greyBigMapMat.Height),
+            allowFullResFallback: scene is not SeaOfBygoneErasMap);
+    }
+
+    /// <summary>
+    /// 非提瓦特独立地图局部矩形定位（返回本图图像视野矩形；旧日之海仅尝试 0.5x 快速 SIFT，未命中不走高耗时全分辨率）。
+    /// </summary>
+    public static Rect TryNonTeyvatLocalRect(
+        SceneBaseMap scene,
+        Mat greyBigMapMat,
+        Point2f priorGenshin,
+        double radiusGenshin,
+        double currentZoom)
+    {
+        double clampedZoom = double.IsFinite(currentZoom) ? Math.Clamp(currentZoom, 1.5, 6.0) : 4.4;
+        double effectiveRadius = Math.Max(radiusGenshin, 480.0 * clampedZoom);
+
+        if (!TryBuildNonTeyvatSubFeatures(scene, priorGenshin, effectiveRadius, minKeyPoints: 10, out var subKps, out var subDesc))
+        {
+            return default;
+        }
+
+        using (subDesc)
+        {
+            return MatchRectWithDownscaleFallback(
+                scene,
+                subKps,
+                subDesc,
+                greyBigMapMat,
+                rect => IsRectGeometricallyValid(
+                    rect,
+                    minWidth: 40,
+                    minHeight: 25,
+                    captureWidth: greyBigMapMat.Width,
+                    captureHeight: greyBigMapMat.Height,
+                    scaleTo2048: 1,
+                    scene: scene,
+                    expectedCenterGenshin: priorGenshin,
+                    maxCenterDistGenshin: effectiveRadius * 1.25),
+                allowFullResFallback: scene is not SeaOfBygoneErasMap);
+        }
+    }
+
+    private static Point2f MatchPositionWithDownscaleFallback(
+        SceneBaseMap scene,
+        KeyPoint[] kps,
+        Mat desc,
+        Mat greyBigMapMat,
+        bool allowFullResFallback)
+    {
+        if (greyBigMapMat.Width > 1000)
+        {
+            using var halfGrey = ResizeHelper.Resize(greyBigMapMat, 0.5);
+            var fastPos = scene.SiftMatcher.KnnMatch(kps, desc, halfGrey);
+            if (!fastPos.IsEmpty())
+            {
+                return fastPos;
+            }
+        }
+
+        return allowFullResFallback
+            ? scene.SiftMatcher.KnnMatch(kps, desc, greyBigMapMat)
+            : default;
+    }
+
+    private static Rect MatchRectWithDownscaleFallback(
+        SceneBaseMap scene,
+        KeyPoint[] kps,
+        Mat desc,
+        Mat greyBigMapMat,
+        Func<Rect, bool> validator,
+        bool allowFullResFallback)
+    {
+        if (greyBigMapMat.Width > 1000)
+        {
+            using var halfGrey = ResizeHelper.Resize(greyBigMapMat, 0.5);
+            var fastRect = scene.SiftMatcher.KnnMatchRect(kps, desc, halfGrey);
+            if (validator(fastRect))
+            {
+                return fastRect;
+            }
+        }
+
+        if (!allowFullResFallback)
+        {
+            return default;
+        }
+
+        var fullRect = scene.SiftMatcher.KnnMatchRect(kps, desc, greyBigMapMat);
+        return validator(fullRect) ? fullRect : default;
+    }
+
+    private static bool TryBuildTeyvatMergedBlock(
+        SceneBaseMap teyvat,
+        Mat greyBigMapMat,
+        Point2f genshinCenter,
+        double genshinRadius,
+        out BetterGenshinImpact.Core.Recognition.OpenCv.Model.KeyPointFeatureBlock merged,
+        out double blockWidthScale)
+    {
+        merged = default!;
+        blockWidthScale = 0;
+
+        if (teyvat is null
+            || greyBigMapMat is null
+            || greyBigMapMat.Empty()
+            || genshinRadius <= 0
+            || !float.IsFinite(genshinCenter.X)
+            || !float.IsFinite(genshinCenter.Y))
+        {
+            return false;
+        }
+
+        var layer = BigMapTeyvat256Layer.GetInstance(teyvat);
+        var splitBlocks = layer.SplitBlocks;
+        if (splitBlocks is null || splitBlocks.Length == 0 || splitBlocks[0].Length == 0 || layer.TrainDescriptors.Empty())
+        {
+            return false;
+        }
+
+        int rows = splitBlocks.Length;
+        int cols = splitBlocks[0].Length;
+
+        const int scaleTo2048 = BigMapTeyvat256Layer.BigMap256ScaleTo2048;
+        var mapSize256 = new Size(teyvat.MapSize.Width / scaleTo2048, teyvat.MapSize.Height / scaleTo2048);
+        if (mapSize256.Width <= 0 || mapSize256.Height <= 0)
+        {
+            return false;
+        }
+
+        var centerImg2048 = teyvat.ConvertGenshinMapCoordinatesToImageCoordinates(genshinCenter);
+        if (!float.IsFinite(centerImg2048.X) || !float.IsFinite(centerImg2048.Y))
+        {
+            return false;
+        }
+
+        double cx256 = centerImg2048.X / scaleTo2048;
+        double cy256 = centerImg2048.Y / scaleTo2048;
+        blockWidthScale = GetMapImageBlockWidthScale(teyvat);
+        if (blockWidthScale <= 0)
+        {
+            return false;
+        }
+
+        double r256 = genshinRadius * blockWidthScale / scaleTo2048;
+        if (cx256 + r256 < 0 || cy256 + r256 < 0 || cx256 - r256 >= mapSize256.Width || cy256 - r256 >= mapSize256.Height)
+        {
+            return false;
+        }
+
+        var priorRect = new Rect(
+            (int)Math.Floor(cx256 - r256),
+            (int)Math.Floor(cy256 - r256),
+            Math.Max(1, (int)Math.Ceiling(r256 * 2)),
+            Math.Max(1, (int)Math.Ceiling(r256 * 2)));
+
+        var (rowStart, rowEnd, colStart, colEnd) = KeyPointFeatureBlockHelper.GetCellRange(mapSize256, rows, cols, priorRect);
+        merged = KeyPointFeatureBlockHelper.MergeFeaturesInRange(
+            splitBlocks,
+            layer.TrainDescriptors,
+            rowStart - 1,
+            rowEnd + 1,
+            colStart - 1,
+            colEnd + 1);
+        return true;
+    }
+
+    private static bool TryBuildNonTeyvatSubFeatures(
+        SceneBaseMap scene,
+        Point2f priorGenshin,
+        double radiusGenshin,
+        int minKeyPoints,
+        out KeyPoint[] subKps,
+        out Mat subDesc)
+    {
+        subKps = [];
+        subDesc = null!;
+
+        if (scene is null
+            || scene.Layers.Count == 0
+            || !float.IsFinite(priorGenshin.X)
+            || !float.IsFinite(priorGenshin.Y)
+            || radiusGenshin <= 0)
+        {
+            return false;
+        }
+
+        var layer = scene.Layers[0];
+        if (layer.TrainKeyPoints.Length == 0 || layer.TrainDescriptors.Empty())
+        {
+            return false;
+        }
+
+        var centerImg = scene.ConvertGenshinMapCoordinatesToImageCoordinates(priorGenshin);
+        if (!float.IsFinite(centerImg.X) || !float.IsFinite(centerImg.Y))
+        {
+            return false;
+        }
+
+        double blockWidthScale = GetMapImageBlockWidthScale(scene);
+        if (blockWidthScale <= 0)
+        {
+            return false;
+        }
+
+        double rImg = radiusGenshin * blockWidthScale;
+        if (centerImg.X + rImg < 0 || centerImg.Y + rImg < 0
+            || centerImg.X - rImg > scene.MapSize.Width || centerImg.Y - rImg > scene.MapSize.Height)
+        {
+            return false;
+        }
+
+        var idx = new List<int>();
+        for (int i = 0; i < layer.TrainKeyPoints.Length; i++)
+        {
+            var kp = layer.TrainKeyPoints[i].Pt;
+            if (Math.Abs(kp.X - centerImg.X) <= rImg && Math.Abs(kp.Y - centerImg.Y) <= rImg)
+            {
+                idx.Add(i);
+            }
+        }
+
+        if (idx.Count < minKeyPoints)
+        {
+            return false;
+        }
+
+        subKps = new KeyPoint[idx.Count];
+        subDesc = new Mat(idx.Count, layer.TrainDescriptors.Cols, MatType.CV_32FC1);
+        for (int j = 0; j < idx.Count; j++)
+        {
+            subKps[j] = layer.TrainKeyPoints[idx[j]];
+            layer.TrainDescriptors.Row(idx[j]).CopyTo(subDesc.Row(j));
+        }
+
+        return true;
+    }
+
+    private static bool IsRectSizeAndAspectValid(
+        Rect rect,
+        int minWidth,
+        int minHeight,
+        int captureWidth,
+        int captureHeight)
+    {
+        if (rect == default || rect.Width <= minWidth || rect.Height <= minHeight)
+        {
+            return false;
+        }
+
+        double targetAspect = captureWidth / (double)Math.Max(1, captureHeight);
+        double foundAspect = rect.Width / (double)rect.Height;
+        double aspectRatio = foundAspect / targetAspect;
+        return double.IsFinite(aspectRatio) && aspectRatio >= 0.65 && aspectRatio <= 1.45;
+    }
+
+    private static bool IsRectGeometricallyValid(
+        Rect rect,
+        int minWidth,
+        int minHeight,
+        int captureWidth,
+        int captureHeight,
+        int scaleTo2048,
+        SceneBaseMap scene,
+        Point2f expectedCenterGenshin,
+        double maxCenterDistGenshin)
+    {
+        if (!IsRectSizeAndAspectValid(rect, minWidth, minHeight, captureWidth, captureHeight))
+        {
+            return false;
+        }
+
+        var centerImg = new Point2f(
+            (rect.X + rect.Width / 2f) * scaleTo2048,
+            (rect.Y + rect.Height / 2f) * scaleTo2048);
+        var foundGenshin = scene.ConvertImageCoordinatesToGenshinMapCoordinates(centerImg);
+        if (foundGenshin is not Point2f fg)
+        {
+            return false;
+        }
+
+        double dist = Math.Sqrt(
+            Math.Pow(fg.X - expectedCenterGenshin.X, 2) +
+            Math.Pow(fg.Y - expectedCenterGenshin.Y, 2));
+        return double.IsFinite(dist) && dist <= maxCenterDistGenshin;
+    }
+}

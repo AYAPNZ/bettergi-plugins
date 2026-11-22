@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+	<PropertyGroup>
+		<!-- 插件标识与名称，写入 plugin.json -->
+		<BgiPluginId>gemini_teleport</BgiPluginId>
+		<BgiPluginName>基米传送</BgiPluginName>
+		<Version>1.0.0</Version>
+		<Description>基于实机极限机制标定、耗时代价最短路规划、小地图并行定位、局部区块匹配与滚轮微调缩放的极速高稳大地图传送插件（内置 Debug 性能探测模式）。</Description>
+		<!-- 插件设置界面使用 XAML -->
+		<UseWPF>true</UseWPF>
+		<!-- 不使用 OCR 插件的共享源码 -->
+		<BgiIncludeSharedSource>false</BgiIncludeSharedSource>
+	</PropertyGroup>
+
+	<!-- 识别素材，按相对路径放进插件目录 -->
+	<ItemGroup>
+		<BgiPluginContent Include="Assets\**\*.png" />
+	</ItemGroup>
+
+	<ItemGroup>
+		<!-- [ObservableProperty]、[RelayCommand] 的源码生成器不会随主程序工程传递，需要直接引用；运行时使用主程序的程序集 -->
+		<PackageReference Include="CommunityToolkit.Mvvm" Version="8.2.2" ExcludeAssets="runtime" />
+		<!-- 需 System.Windows.Forms.Screen（WinForms）获取多屏分辨率信息，与主程序 TFM 一致 -->
+		<FrameworkReference Include="Microsoft.WindowsDesktop.App.WindowsForms" />
+	</ItemGroup>
+
+</Project>
