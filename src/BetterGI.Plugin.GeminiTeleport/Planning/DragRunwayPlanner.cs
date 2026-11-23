@@ -24,8 +24,13 @@ internal static class DragRunwayPlanner
     private const double RunwayScreenMargin1080 = 55.0;
     private const double IconAvoidRadius1080 = 45.0;
     private const double FailedStartAvoidRadius1080 = 55.0;
+    private const double OuterEdgeSafeMinInset1080 = 4.0;
+    private const double OuterEdgeSafeMaxInset1080 = 10.0;
+    private const double OuterEdgeAnchorInset1080 = 6.0;
+    private const double BottomRightDangerMinX1080 = 1515.0 - 22.0;
+    private const double BottomRightDangerMinY1080 = 929.0 - 22.0;
 
-    /// <summary>缩放条所在左侧区域，拖动起点与终点都需避让。</summary>
+    /// <summary>缩放条所在左侧区域，常规拖动起点需避让。</summary>
     private static readonly TeleportClickSafeZone.DangerRect ZoomSliderRect1080 = new(0, 430, 110, 260);
 
     private static readonly double[] GridXs = [150, 260, 420, 620, 800, 960, 1120, 1300, 1500, 1680, 1770, 1840];
@@ -115,14 +120,41 @@ internal static class DragRunwayPlanner
         double ux = intentDx1080 / dist;
         double uy = intentDy1080 / dist;
 
-        // 构造候选起点（网格 + 沿目标反方向的边界锚点，尽量拉长跑道）
-        var candidates = new List<Point2d>(GridXs.Length * GridYs.Length + 8);
+        // 网格、外缘和方向锚点可能重合，候选池按坐标去重。
+        var candidates = new HashSet<Point2d>(GridXs.Length * GridYs.Length + 50);
         foreach (double x in GridXs)
         {
             foreach (double y in GridYs)
             {
                 candidates.Add(new Point2d(x, y));
             }
+        }
+
+        const double edge = OuterEdgeAnchorInset1080;
+        const double right = TeleportClickSafeZone.ScreenWidth1080 - edge;
+        const double bottom = TeleportClickSafeZone.ScreenHeight1080 - edge;
+        ReadOnlySpan<double> leftYs = [edge, 120, 220, 340, 460, 540, 640, 760, 880, 960, 1015, bottom];
+        ReadOnlySpan<double> topXs = [edge, 150, 260, 420, 540, 680, 820, 960, 1120, 1300, 1500, 1680, 1840, right];
+        ReadOnlySpan<double> rightYs = [edge, 120, 220, 340, 460, 540, 640, 760, 880, 895];
+        ReadOnlySpan<double> bottomXs = [edge, 150, 260, 420, 620, 800, 960, 1120, 1300, 1480];
+        foreach (double y in leftYs)
+        {
+            candidates.Add(new Point2d(edge, y));
+        }
+
+        foreach (double x in topXs)
+        {
+            candidates.Add(new Point2d(x, edge));
+        }
+
+        foreach (double y in rightYs)
+        {
+            candidates.Add(new Point2d(right, y));
+        }
+
+        foreach (double x in bottomXs)
+        {
+            candidates.Add(new Point2d(x, bottom));
         }
 
         double anchorX = ux > 0.1 ? 80 : ux < -0.1 ? 1840 : 960;
@@ -175,10 +207,11 @@ internal static class DragRunwayPlanner
 
         if (validStarts.Count == 0)
         {
-            // 极端情况下忽略图标避让兜底找可用起点
+            // 极端情况下只对常规起点放宽图标避让，外缘仍须避开图标。
             foreach (var cand in candidates)
             {
-                if (!IsSafeDragStart1080(cand.X, cand.Y, country, null, failedStarts1080P))
+                if (IsInOuterEdgeSafeStrip1080(cand.X, cand.Y)
+                    || !IsSafeDragStart1080(cand.X, cand.Y, country, null, failedStarts1080P))
                 {
                     continue;
                 }
@@ -296,6 +329,23 @@ internal static class DragRunwayPlanner
         return (segments, totalPhysicalPx / segments);
     }
 
+    private static bool IsInOuterEdgeSafeStrip1080(double x, double y)
+    {
+        if (x < OuterEdgeSafeMinInset1080 || x > TeleportClickSafeZone.ScreenWidth1080 - OuterEdgeSafeMinInset1080
+            || y < OuterEdgeSafeMinInset1080 || y > TeleportClickSafeZone.ScreenHeight1080 - OuterEdgeSafeMinInset1080)
+        {
+            return false;
+        }
+
+        if (x >= BottomRightDangerMinX1080 && y >= BottomRightDangerMinY1080)
+        {
+            return false;
+        }
+
+        return x < OuterEdgeSafeMaxInset1080 || x > TeleportClickSafeZone.ScreenWidth1080 - OuterEdgeSafeMaxInset1080
+            || y < OuterEdgeSafeMaxInset1080 || y > TeleportClickSafeZone.ScreenHeight1080 - OuterEdgeSafeMaxInset1080;
+    }
+
     private static bool IsSafeDragStart1080(
         double x,
         double y,
@@ -303,16 +353,19 @@ internal static class DragRunwayPlanner
         IReadOnlyList<Point2d>? iconCenters1080P,
         IReadOnlyList<Point2d>? failedStarts1080P)
     {
-        if (!TeleportClickSafeZone.IsSafelyClickable(x, y, 1.0, screenEdgeMargin: 45.0, uiDangerMargin: 22.0, country))
+        if (!IsInOuterEdgeSafeStrip1080(x, y))
         {
-            return false;
-        }
+            if (!TeleportClickSafeZone.IsSafelyClickable(x, y, 1.0, screenEdgeMargin: 45.0, uiDangerMargin: 22.0, country))
+            {
+                return false;
+            }
 
-        // 避开左侧缩放滑块条
-        if (x >= ZoomSliderRect1080.X0 - 30 && x <= ZoomSliderRect1080.X0 + ZoomSliderRect1080.W + 30
-            && y >= ZoomSliderRect1080.Y0 - 30 && y <= ZoomSliderRect1080.Y0 + ZoomSliderRect1080.H + 30)
-        {
-            return false;
+            // 避开左侧缩放滑块条
+            if (x >= ZoomSliderRect1080.X0 - 30 && x <= ZoomSliderRect1080.X0 + ZoomSliderRect1080.W + 30
+                && y >= ZoomSliderRect1080.Y0 - 30 && y <= ZoomSliderRect1080.Y0 + ZoomSliderRect1080.H + 30)
+            {
+                return false;
+            }
         }
 
         if (iconCenters1080P is not null)
