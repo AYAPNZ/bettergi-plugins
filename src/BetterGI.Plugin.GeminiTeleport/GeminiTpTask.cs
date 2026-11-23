@@ -48,6 +48,7 @@ public sealed class GeminiTpTask : ITpTask
     private const double DisplayTpPointZoomLevel = 4.4;
     private const double MoonCanonDisplayTpPointZoomLevel = 3.0;
     private const int MoonCanonExtraBigMapRenderMs = 4600;
+    private const int UndergroundToGroundDelayMs = 100;
 
     private static readonly object SpecialListLock = new();
     private static readonly ConcurrentDictionary<string, Point2f> LearnedSwitchCenters = new(StringComparer.Ordinal);
@@ -552,8 +553,8 @@ public sealed class GeminiTpTask : ITpTask
                 _logger,
                 _ct);
 
-            // 3. 单帧合并完成：地下图层切回地上 + 初始缩放读取
-            double currentZoom = await EnsureGroundLayerAndReadZoomAsync(mapName);
+            // 3. 单帧合并完成：初始缩放读取与地下图层探测（若后续需切区/切独立地图则直接跳过切回地上）
+            var (currentZoom, pendingGroundSwitch) = await ReadZoomAndDetectUndergroundAsync(mapName);
 
             // 若上次因 TpPointNotActivate 失败，本次先把缩放拉至 5.5 稳住边缘特征识别
             if (pullZoomForEdgeRecognition && Math.Abs(currentZoom - 5.5) > _tpConfig.PrecisionThreshold)
@@ -569,6 +570,7 @@ public sealed class GeminiTpTask : ITpTask
 
             if (willForceCrossMapSwitch)
             {
+                pendingGroundSwitch = null;
                 if (returningFromIndependentMapToTeyvat)
                 {
                     bool hasNearest = TryFindNearestTeyvatCountry(x, y, out string nearestCountry, out Point2f nearestCenter);
@@ -650,6 +652,12 @@ public sealed class GeminiTpTask : ITpTask
             }
             else if (miniResult is { NearEdge: true } l1Edge && !alreadyInBigMap)
             {
+                if (await ExecutePendingGroundSwitchAsync(pendingGroundSwitch) is double groundZoom)
+                {
+                    currentZoom = groundZoom;
+                }
+
+                pendingGroundSwitch = null;
                 using (probe.MeasureStage("L1EdgeVerify"))
                 {
                     Point2f? verified = TryLocateCenterLocal(mapName, l1Edge.GenshinPos, radiusGenshin: 750, currentZoom);
@@ -686,6 +694,12 @@ public sealed class GeminiTpTask : ITpTask
             else
             {
                 // L1 未命中或任务开始时已处于大地图界面：走 L2 局部 SIFT → L3 全图/自救
+                if (await ExecutePendingGroundSwitchAsync(pendingGroundSwitch) is double groundZoom)
+                {
+                    currentZoom = groundZoom;
+                }
+
+                pendingGroundSwitch = null;
                 using (probe.MeasureStage("InitialLocateBigMap"))
                 {
                     string posSource;
@@ -752,9 +766,10 @@ public sealed class GeminiTpTask : ITpTask
                 planned.Chosen.Description, planned.Chosen.EstimatedMs, planned.Candidates.Count);
 
             // 6. 执行规划动作
-            // 6.1 切区跳板（提瓦特内仅当确实比直拖更快时才会被规划选中）
+            // 6.1 切区跳板（提瓦特内仅当确实比直拖更快时才会被规划选中；切区直接切走，无需预先切回地上图层）
             if (!willForceCrossMapSwitch && planned.Chosen.SwitchAreaName is { } switchArea)
             {
+                pendingGroundSwitch = null;
                 verifiedBigMapRect = null;
                 using (probe.MeasureStage("SwitchArea", switchArea))
                 {
@@ -774,6 +789,16 @@ public sealed class GeminiTpTask : ITpTask
                 {
                     (currentCenter, _, currentZoom) = await LocateInitialBigMapCenterWithRecoveryAsync(mapName, x, y, currentZoom);
                 }
+            }
+
+            if (pendingGroundSwitch is not null)
+            {
+                if (await ExecutePendingGroundSwitchAsync(pendingGroundSwitch) is double groundZoom)
+                {
+                    currentZoom = groundZoom;
+                }
+
+                pendingGroundSwitch = null;
             }
 
             // 6.2 前置缩放（ZoomOnly 或 ZoomAndDrag）
@@ -1936,7 +1961,7 @@ public sealed class GeminiTpTask : ITpTask
                             FastInputHelper.FastClickRegionAsync(_runtime, rg, FastInputHelper.DefaultPreDownMs, FastInputHelper.DefaultClickHoldMs, _ct).GetAwaiter().GetResult();
                         });
                         layerSwitchedOnce = true;
-                        _runtime.Sleep(180);
+                        _runtime.Sleep(ApplyExtra(UndergroundToGroundDelayMs));
                     }
                 }
 
@@ -2440,38 +2465,39 @@ public sealed class GeminiTpTask : ITpTask
                 preDownMs: FastInputHelper.DefaultPreDownMs,
                 holdMs: FastInputHelper.DefaultClickHoldMs,
                 _ct);
-            await _runtime.Delay(170, _ct);
+            await PreciseDelayHelper.DelayAsync(_runtime, ApplyExtra(UndergroundToGroundDelayMs), _ct);
         }
     }
 
-    private async Task<double> EnsureGroundLayerAndReadZoomAsync(string? mapName = null)
+    private async Task<(double Zoom, (Rect ButtonRect, int CapWidth, int CapHeight)? PendingGroundSwitch)> ReadZoomAndDetectUndergroundAsync(string? mapName = null)
     {
-        Rect? switchClickRect = null;
-        int capW = _captureRect.Width;
-        int capH = _captureRect.Height;
         double? zoom = null;
+        (Rect ButtonRect, int CapWidth, int CapHeight)? pendingGroundSwitch = null;
         bool inBigMap;
+
+        bool InspectFrame(ImageRegion frame)
+        {
+            if (!IsInBigMapUiViaAssets(frame))
+            {
+                return false;
+            }
+
+            zoom = TryGetBigMapZoomLevel(frame);
+            if (IsBigMapUndergroundViaAssets(frame))
+            {
+                using var toGround = frame.Find(_assets.MapUndergroundToGroundButtonRo);
+                if (toGround.IsExist())
+                {
+                    pendingGroundSwitch = (new Rect(toGround.X, toGround.Y, toGround.Width, toGround.Height), frame.Width, frame.Height);
+                }
+            }
+
+            return true;
+        }
 
         using (var ra = _runtime.CaptureToRectArea())
         {
-            capW = ra.Width;
-            capH = ra.Height;
-            inBigMap = IsInBigMapUiViaAssets(ra);
-            if (inBigMap)
-            {
-                if (IsBigMapUndergroundViaAssets(ra))
-                {
-                    using var toGround = ra.Find(_assets.MapUndergroundToGroundButtonRo);
-                    if (toGround.IsExist())
-                    {
-                        switchClickRect = new Rect(toGround.X, toGround.Y, toGround.Width, toGround.Height);
-                    }
-                }
-                else
-                {
-                    zoom = TryGetBigMapZoomLevel(ra);
-                }
-            }
+            inBigMap = InspectFrame(ra);
         }
 
         if (!inBigMap)
@@ -2479,43 +2505,33 @@ public sealed class GeminiTpTask : ITpTask
             _logger.LogWarning("[GeminiOpen] 检测到未处于大地图界面，持续重试打开大地图后再读取缩放");
             await OpenBigMapUiUntilAppearAsync(mapName);
             using var raRetry = _runtime.CaptureToRectArea();
-            if (!IsInBigMapUiViaAssets(raRetry))
+            if (!InspectFrame(raRetry))
             {
                 throw new RetryException("重新打开大地图后仍未处于大地图界面，中止后续操作");
             }
-
-            capW = raRetry.Width;
-            capH = raRetry.Height;
-            if (IsBigMapUndergroundViaAssets(raRetry))
-            {
-                using var toGround2 = raRetry.Find(_assets.MapUndergroundToGroundButtonRo);
-                if (toGround2.IsExist())
-                {
-                    switchClickRect = new Rect(toGround2.X, toGround2.Y, toGround2.Width, toGround2.Height);
-                }
-            }
-            else
-            {
-                zoom = TryGetBigMapZoomLevel(raRetry);
-            }
         }
 
-        if (switchClickRect is Rect sr)
+        return (zoom ?? ReadCurrentZoomLevel(), pendingGroundSwitch);
+    }
+
+    private async Task<double?> ExecutePendingGroundSwitchAsync((Rect ButtonRect, int CapWidth, int CapHeight)? pending)
+    {
+        if (pending is not (Rect sr, int capW, int capH))
         {
-            await FastInputHelper.FastClickCaptureAsync(
-                _runtime,
-                capW,
-                capH,
-                sr.X + sr.Width / 2.0,
-                sr.Y + sr.Height / 2.0,
-                preDownMs: FastInputHelper.DefaultPreDownMs,
-                holdMs: FastInputHelper.DefaultClickHoldMs,
-                _ct);
-            await _runtime.Delay(170, _ct);
-            return ReadCurrentZoomLevel();
+            return null;
         }
 
-        return zoom ?? ReadCurrentZoomLevel();
+        await FastInputHelper.FastClickCaptureAsync(
+            _runtime,
+            capW,
+            capH,
+            sr.X + sr.Width / 2.0,
+            sr.Y + sr.Height / 2.0,
+            preDownMs: FastInputHelper.DefaultPreDownMs,
+            holdMs: FastInputHelper.DefaultClickHoldMs,
+            _ct);
+        await PreciseDelayHelper.DelayAsync(_runtime, ApplyExtra(UndergroundToGroundDelayMs), _ct);
+        return ReadCurrentZoomLevel();
     }
 
     private double? TryGetBigMapZoomLevel(ImageRegion region)
