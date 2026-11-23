@@ -135,6 +135,9 @@ internal static class TeleportPathPlanner
             PlanCandidate? bestSingleSwitch = null;
             PlanCandidate? bestSecondarySwitch = null;
             double switchCost = input.CostParams.CostSwitchAreaMs * input.CostParams.ExtraDelayFactor;
+            double postSwitchZoom = string.Equals(input.CurrentMapName, MapTypes.Teyvat.ToString(), StringComparison.Ordinal)
+                ? input.CurrentZoom
+                : AreaSwitchExecutor.IndependentToTeyvatResetZoom;
 
             foreach (var (countryName, pos) in input.CountryPositions)
             {
@@ -149,7 +152,7 @@ internal static class TeleportPathPlanner
                 CollectSingleMapCandidates(
                     input,
                     countryCenter,
-                    input.CurrentZoom, // 切区后大地图通常保持当前缩放档
+                    postSwitchZoom,
                     clickMaxZoom: input.ClickMaxZoom,
                     clickExtraMs: 0,
                     useSecondarySelect: false,
@@ -171,7 +174,7 @@ internal static class TeleportPathPlanner
                     CollectSingleMapCandidates(
                         input,
                         countryCenter,
-                        input.CurrentZoom,
+                        postSwitchZoom,
                         clickMaxZoom: input.SecondarySelectMaxZoom,
                         clickExtraMs: secondaryExtraMs,
                         useSecondarySelect: true,

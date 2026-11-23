@@ -46,7 +46,8 @@ namespace BetterGI.Plugin.GeminiTeleport;
 public sealed class GeminiTpTask : ITpTask
 {
     private const double DisplayTpPointZoomLevel = 4.4;
-    private const double MoonCanonDisplayTpPointZoomLevel = 3.0;
+    private const double MoonCanonDisplayTpPointZoomLevel = 3.6;
+    private const double AlwaysVisibleTpPointZoomLevel = 6.0;
     private const int MoonCanonExtraBigMapRenderMs = 4600;
     private const int UndergroundToGroundDelayMs = 100;
 
@@ -443,7 +444,7 @@ public sealed class GeminiTpTask : ITpTask
     {
         await _areaSwitchExecutor.SwitchAreaAsync(
             areaName,
-            ReadCurrentZoomLevel,
+            ReadAreaSwitchZoomLevel,
             WaitMapStableOrTimeoutAsync);
     }
 
@@ -499,7 +500,7 @@ public sealed class GeminiTpTask : ITpTask
 
         try
         {
-            double singleClickMaxZoom = ComputeClickMaxZoom(mapName, targetTp.X, targetTp.Y, disBetweenTp, retryTimes);
+            double singleClickMaxZoom = ComputeClickMaxZoom(mapName, targetTp.X, targetTp.Y, disBetweenTp, retryTimes, force ? null : targetTp.Type);
             var (canUseSecondarySelect, secondarySelectMaxZoom) = ComputeSecondarySelectOption(
                 mapName,
                 targetTp,
@@ -515,6 +516,7 @@ public sealed class GeminiTpTask : ITpTask
                 && retryTimes == 0
                 && string.Equals(lastSuccessMap, mapName, StringComparison.Ordinal);
             bool willForceCrossMapSwitch = (!isTeyvat && !skipNonTeyvatSwitch) || returningFromIndependentMapToTeyvat;
+            AreaSwitchResult? lastAreaSwitch = null;
 
             // 1. 按 M 之前抓取小地图并启动后台 L1 并发定位（跨图强制切换时无需定位旧图）
             Task<MiniMapLocateResult?>? miniMapTask = null;
@@ -556,11 +558,21 @@ public sealed class GeminiTpTask : ITpTask
             // 3. 单帧合并完成：初始缩放读取与地下图层探测（若后续需切区/切独立地图则直接跳过切回地上）
             var (currentZoom, pendingGroundSwitch) = await ReadZoomAndDetectUndergroundAsync(mapName);
 
-            // 若上次因 TpPointNotActivate 失败，本次先把缩放拉至 5.5 稳住边缘特征识别
-            if (pullZoomForEdgeRecognition && Math.Abs(currentZoom - 5.5) > _tpConfig.PrecisionThreshold)
+            async Task<double> PullZoomForEdgeRecognitionAsync(double zoom)
             {
-                currentZoom = await _zoomExecutor.AdjustZoomAsync(currentZoom, 5.5, ReadCurrentZoomLevel, probe);
-                await PreciseDelayHelper.DelayAsync(_runtime, ApplyExtra(100), _ct);
+                if (pullZoomForEdgeRecognition && Math.Abs(zoom - 5.5) > _tpConfig.PrecisionThreshold)
+                {
+                    zoom = await _zoomExecutor.AdjustZoomAsync(zoom, 5.5, ReadCurrentZoomLevel, probe);
+                    await PreciseDelayHelper.DelayAsync(_runtime, ApplyExtra(100), _ct);
+                }
+
+                return zoom;
+            }
+
+            // 切回提瓦特会重置缩放，边缘识别所需的缩放在切图后再拉。
+            if (!returningFromIndependentMapToTeyvat)
+            {
+                currentZoom = await PullZoomForEdgeRecognitionAsync(currentZoom);
             }
 
             // 4. 确定开图初始中心点（单状态维护，尽量一次 Rect 定位兼得中心与校验框）
@@ -577,17 +589,29 @@ public sealed class GeminiTpTask : ITpTask
                     string targetArea = hasNearest ? nearestCountry : (country ?? "蒙德");
                     using (probe.MeasureStage("CrossMapSwitch", targetArea))
                     {
-                        currentZoom = await _areaSwitchExecutor.SwitchAreaAsync(
+                        var swRes = await _areaSwitchExecutor.SwitchAreaAsync(
                             targetArea,
-                            ReadCurrentZoomLevel,
+                            ReadAreaSwitchZoomLevel,
                             WaitMapStableOrTimeoutAsync,
                             probe,
-                            knownZoomBefore: currentZoom);
+                            knownZoomBefore: currentZoom,
+                            switchKind: AreaSwitchKind.IndependentToTeyvat);
+                        lastAreaSwitch = swRes;
+                        currentZoom = swRes.ZoomAfter;
                     }
 
-                    currentCenter = hasNearest
-                        ? nearestCenter
-                        : (await LocateInitialBigMapCenterWithRecoveryAsync(mapName, x, y, currentZoom)).Center;
+                    currentZoom = await PullZoomForEdgeRecognitionAsync(currentZoom);
+                    if (hasNearest)
+                    {
+                        currentCenter = nearestCenter;
+                    }
+                    else
+                    {
+                        await _areaSwitchExecutor.EnsurePostSwitchReadyAsync(lastAreaSwitch, AreaSwitchExecutor.CrossMapDirectClickOrLocateReadyAfterClickMs);
+                        lastAreaSwitch = null;
+                        (currentCenter, _, currentZoom) = await LocateInitialBigMapCenterWithRecoveryAsync(mapName, x, y, currentZoom);
+                    }
+
                     probe.SetPositionInfo("CrossMapReturnSwitch", currentCenter, currentZoom, false, null, null, false);
                 }
                 else
@@ -595,12 +619,15 @@ public sealed class GeminiTpTask : ITpTask
                     string areaDesc = MapTypesExtensions.ParseFromName(mapName).GetDescription();
                     using (probe.MeasureStage("CrossMapSwitch", areaDesc))
                     {
-                        currentZoom = await _areaSwitchExecutor.SwitchAreaAsync(
+                        var swRes = await _areaSwitchExecutor.SwitchAreaAsync(
                             areaDesc,
                             ReadCurrentZoomLevel,
                             WaitMapStableOrTimeoutAsync,
                             probe,
-                            knownZoomBefore: currentZoom);
+                            knownZoomBefore: currentZoom,
+                            switchKind: AreaSwitchKind.CrossToIndependentMap);
+                        lastAreaSwitch = swRes;
+                        currentZoom = swRes.ZoomAfter;
                     }
 
                     if (IndependentMapSwitchCenters.TryGetValue(mapName, out var knownSwitchCenter)
@@ -614,6 +641,8 @@ public sealed class GeminiTpTask : ITpTask
                     {
                         using (probe.MeasureStage("InitialLocateAfterSwitch"))
                         {
+                            await _areaSwitchExecutor.EnsurePostSwitchReadyAsync(lastAreaSwitch, AreaSwitchExecutor.CrossMapDirectClickOrLocateReadyAfterClickMs);
+                            lastAreaSwitch = null;
                             string posSource;
                             if (TryLocateNonTeyvatRectWithLearnedPrior(mapName, x, y, currentZoom, out var rectAfterSwitch, out posSource))
                             {
@@ -773,12 +802,15 @@ public sealed class GeminiTpTask : ITpTask
                 verifiedBigMapRect = null;
                 using (probe.MeasureStage("SwitchArea", switchArea))
                 {
-                    currentZoom = await _areaSwitchExecutor.SwitchAreaAsync(
+                    var swRes = await _areaSwitchExecutor.SwitchAreaAsync(
                         switchArea,
                         ReadCurrentZoomLevel,
                         WaitMapStableOrTimeoutAsync,
                         probe,
-                        knownZoomBefore: currentZoom);
+                        knownZoomBefore: currentZoom,
+                        switchKind: AreaSwitchKind.TeyvatSameMap);
+                    lastAreaSwitch = swRes;
+                    currentZoom = swRes.ZoomAfter;
                 }
 
                 if (MapLazyAssets.Get().CountryPositions.TryGetValue(switchArea, out var cPos) && cPos.Length >= 2)
@@ -787,6 +819,8 @@ public sealed class GeminiTpTask : ITpTask
                 }
                 else
                 {
+                    await _areaSwitchExecutor.EnsurePostSwitchReadyAsync(lastAreaSwitch, AreaSwitchExecutor.CrossMapDirectClickOrLocateReadyAfterClickMs);
+                    // 定位解锁后仍需保留同图拖动的 475ms 门槛。
                     (currentCenter, _, currentZoom) = await LocateInitialBigMapCenterWithRecoveryAsync(mapName, x, y, currentZoom);
                 }
             }
@@ -833,7 +867,19 @@ public sealed class GeminiTpTask : ITpTask
                     currentZoom,
                     effectiveClickMaxZoom,
                     planned.Chosen.DragSegments,
-                    probe);
+                    probe,
+                    lastAreaSwitch);
+                if (lastAreaSwitch is { Kind: AreaSwitchKind.CrossToIndependentMap or AreaSwitchKind.IndependentToTeyvat } sw
+                    && Stopwatch.GetElapsedTime(sw.ClickDownTick).TotalMilliseconds
+                        < ApplyExtra(AreaSwitchExecutor.CrossMapDirectClickOrLocateReadyAfterClickMs))
+                {
+                    // 拖动已经解锁，但过渡中的 Rect 可能早于点击与定位的稳定门槛。
+                    verifiedBigMapRect = null;
+                }
+                else if (verifiedBigMapRect is not null)
+                {
+                    lastAreaSwitch = null;
+                }
             }
 
             // 6.4 点击前确保缩放 <= effectiveClickMaxZoom（保证传送点可见且与同名邻点分离）
@@ -848,6 +894,9 @@ public sealed class GeminiTpTask : ITpTask
 
             // 7. 最终点击前执行 1 次局部区块 Rect 精定位（若前面刹车期已同步取到且未改缩放/位置则直接复用）
             Rect bigMapRect = default;
+            var switchBeforeFinalVerify = lastAreaSwitch;
+            await _areaSwitchExecutor.EnsurePostSwitchReadyAsync(lastAreaSwitch, AreaSwitchExecutor.CrossMapDirectClickOrLocateReadyAfterClickMs);
+            lastAreaSwitch = null;
             for (int guard = 0; guard < 3; guard++)
             {
                 if (guard == 0
@@ -898,6 +947,12 @@ public sealed class GeminiTpTask : ITpTask
 
                 try
                 {
+                    if (switchBeforeFinalVerify is { Kind: AreaSwitchKind.TeyvatSameMap })
+                    {
+                        await _areaSwitchExecutor.EnsurePostSwitchReadyAsync(switchBeforeFinalVerify, AreaSwitchExecutor.TeyvatDragReadyAfterClickMs);
+                        switchBeforeFinalVerify = null;
+                    }
+
                     var guardDrag = await _dragExecutor.ExecuteDragStepAsync(
                         100 + guard,
                         mapName,
@@ -1014,7 +1069,8 @@ public sealed class GeminiTpTask : ITpTask
         double currentZoom,
         double clickMaxZoom,
         int plannedDragSegments,
-        TeleportProbeSession probe)
+        TeleportProbeSession probe,
+        AreaSwitchResult? lastAreaSwitch)
     {
         var failedStarts = new List<Point2d>();
         int targetSegments = Math.Max(1, plannedDragSegments);
@@ -1081,6 +1137,15 @@ public sealed class GeminiTpTask : ITpTask
 
             try
             {
+                if (lastAreaSwitch is { } sw)
+                {
+                    int dragReadyAfterClickMs = sw.Kind == AreaSwitchKind.TeyvatSameMap
+                        ? AreaSwitchExecutor.TeyvatDragReadyAfterClickMs
+                        : AreaSwitchExecutor.CrossMapDragOrZoomReadyAfterClickMs;
+                    await _areaSwitchExecutor.EnsurePostSwitchReadyAsync(sw, dragReadyAfterClickMs);
+                    lastAreaSwitch = null;
+                }
+
                 bool isPlannedFinalSegment = effectiveDragCount + 1 >= targetSegments || rawDist1080 < 1200;
                 var outcome = await _dragExecutor.ExecuteDragStepAsync(
                     iter,
@@ -1538,7 +1603,7 @@ public sealed class GeminiTpTask : ITpTask
             return (hitFull, "L3_BigMapFull", currentZoom);
         }
 
-        // 自救 1：缩放到最佳识别档（4.4 / 霜月 3.0）重试全图
+        // 自救 1：缩放到最佳识别档（4.4 / 霜月 3.6）重试全图
         double recZoom = GetDisplayTpPointZoomLevel(mapName);
         double zoomNow = currentZoom;
         if (Math.Abs(zoomNow - recZoom) > 0.3)
@@ -2583,23 +2648,23 @@ public sealed class GeminiTpTask : ITpTask
         {
             if (TryFindNearestTeyvatCountry(x, y, out string targetCountry, out Point2f targetCenter))
             {
-                double zoomAfter = await _areaSwitchExecutor.SwitchAreaAsync(
+                var swRes = await _areaSwitchExecutor.SwitchAreaAsync(
                     targetCountry,
-                    ReadCurrentZoomLevel,
+                    ReadAreaSwitchZoomLevel,
                     WaitMapStableOrTimeoutAsync,
                     probe,
                     knownZoomBefore);
 
-                return (targetCenter, zoomAfter);
+                return (targetCenter, swRes.ZoomAfter);
             }
 
             return (null, knownZoomBefore ?? ReadCurrentZoomLevel());
         }
         else
         {
-            double zoomAfter = await _areaSwitchExecutor.SwitchAreaAsync(
+            var swRes = await _areaSwitchExecutor.SwitchAreaAsync(
                 MapTypesExtensions.ParseFromName(mapName).GetDescription(),
-                ReadCurrentZoomLevel,
+                ReadAreaSwitchZoomLevel,
                 WaitMapStableOrTimeoutAsync,
                 probe,
                 knownZoomBefore);
@@ -2608,11 +2673,16 @@ public sealed class GeminiTpTask : ITpTask
                 : LearnedSwitchCenters.TryGetValue(mapName, out var learnedCenter)
                     ? learnedCenter
                     : null;
-            return (knownCenter, zoomAfter);
+            return (knownCenter, swRes.ZoomAfter);
         }
     }
 
-    private double ReadCurrentZoomLevel()
+    private double ReadCurrentZoomLevel() => ReadCurrentZoomLevel(DisplayTpPointZoomLevel);
+
+    // 让切区执行器按切图类型回退，避免把识别失败当成有效的 4.4。
+    private double ReadAreaSwitchZoomLevel() => ReadCurrentZoomLevel(double.NaN);
+
+    private double ReadCurrentZoomLevel(double fallbackZoom)
     {
         for (int i = 0; i < 3; i++)
         {
@@ -2630,7 +2700,7 @@ public sealed class GeminiTpTask : ITpTask
             Thread.Sleep(60);
         }
 
-        return DisplayTpPointZoomLevel;
+        return fallbackZoom;
     }
 
     private double GetBigMapScaleViaAssets(ImageRegion region)
@@ -2691,9 +2761,9 @@ public sealed class GeminiTpTask : ITpTask
         return (clickX, clickY);
     }
 
-    private double ComputeClickMaxZoom(string mapName, double tpX, double tpY, double disBetweenTp, int retryTimes)
+    private double ComputeClickMaxZoom(string mapName, double tpX, double tpY, double disBetweenTp, int retryTimes, string? pointType = null)
     {
-        double displayZoom = GetDisplayTpPointZoomLevel(mapName);
+        double displayZoom = GetMaxVisibleZoomForTpPoint(mapName, pointType);
         double neighborZoom = Math.Clamp(Math.Max(disBetweenTp / 30.0, _settings.MinZoomLevel), 1.0, displayZoom);
 
         try
@@ -2760,7 +2830,7 @@ public sealed class GeminiTpTask : ITpTask
             }
         }
 
-        double displayZoom = GetDisplayTpPointZoomLevel(mapName);
+        double displayZoom = GetMaxVisibleZoomForTpPoint(mapName, targetTp.Type);
         double secZoom = Math.Clamp(Math.Max(nearestIndistinguishableDist / 30.0, _settings.MinZoomLevel), 1.0, displayZoom);
         if (string.Equals(mapName, MapTypes.SeaOfBygoneEras.ToString(), StringComparison.Ordinal))
         {
@@ -2849,6 +2919,24 @@ public sealed class GeminiTpTask : ITpTask
         => string.Equals(mapName, MapTypes.MoonCanon.ToString(), StringComparison.Ordinal)
             ? MoonCanonDisplayTpPointZoomLevel
             : DisplayTpPointZoomLevel;
+
+    private static double GetMaxVisibleZoomForTpPoint(string? mapName, string? pointType)
+    {
+        if (string.Equals(mapName, MapTypes.Enkanomiya.ToString(), StringComparison.Ordinal)
+            || string.Equals(mapName, MapTypes.TheChasm.ToString(), StringComparison.Ordinal)
+            || string.Equals(mapName, MapTypes.AncientSacredMountain.ToString(), StringComparison.Ordinal))
+        {
+            return AlwaysVisibleTpPointZoomLevel;
+        }
+
+        string canonicalType = TeleportConfirmExecutor.GetCanonicalTargetType(pointType);
+        if (canonicalType is "Goddess" or "Domain" or "StygianOnslaught" or "Train")
+        {
+            return AlwaysVisibleTpPointZoomLevel;
+        }
+
+        return GetDisplayTpPointZoomLevel(mapName);
+    }
 
     private static int GetExtraBigMapRenderMs(string? mapName)
         => string.Equals(mapName, MapTypes.MoonCanon.ToString(), StringComparison.Ordinal)

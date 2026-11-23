@@ -18,13 +18,32 @@ using System.Threading.Tasks;
 
 namespace BetterGI.Plugin.GeminiTeleport;
 
+internal enum AreaSwitchKind
+{
+    StandaloneOrRecovery,
+    TeyvatSameMap,
+    CrossToIndependentMap,
+    IndependentToTeyvat,
+}
+
+internal readonly record struct AreaSwitchResult(
+    double ZoomAfter,
+    long ClickDownTick,
+    AreaSwitchKind Kind);
+
 /// <summary>
 /// 大地图区域切换执行器：
 /// 全程使用 20ms 前景极速点击，开抽屉后直接按 15ms 轮询地区模板（约 160ms 命中），
-/// 未命中则回退右侧 1/3 OCR，并在点击起按后保证 >= 380ms（层岩巨渊 440ms）以避开切区后的输入锁定窗口。
+/// 未命中则回退右侧 1/3 OCR，点击地区后按切换类型和后续动作等待解锁。
 /// </summary>
 internal sealed class AreaSwitchExecutor
 {
+    public const double IndependentToTeyvatResetZoom = 2.46d;
+    public const int TeyvatPreZoomReadyAfterClickMs = 175;
+    public const int CrossMapDragOrZoomReadyAfterClickMs = 200;
+    public const int CrossMapDirectClickOrLocateReadyAfterClickMs = 450;
+    public const int TeyvatDragReadyAfterClickMs = 475;
+
     private readonly GameRuntime _runtime;
     private readonly GeminiTeleportSettings _settings;
     private readonly GeminiTeleportAssets _assets;
@@ -58,15 +77,16 @@ internal sealed class AreaSwitchExecutor
         _captureRect = runtime.SystemInfo.ScaleMax1080PCaptureRect;
     }
 
-    public async Task<double> SwitchAreaAsync(
+    public async Task<AreaSwitchResult> SwitchAreaAsync(
         string areaName,
         Func<double> measureZoom,
         Func<int, Task> waitMapStableAsync,
         TeleportProbeSession? probe = null,
-        double? knownZoomBefore = null)
+        double? knownZoomBefore = null,
+        AreaSwitchKind switchKind = AreaSwitchKind.StandaloneOrRecovery)
     {
         var sw = Stopwatch.StartNew();
-        double zoomBefore = knownZoomBefore ?? (probe is { Enabled: true } ? measureZoom() : 0);
+        double zoomBefore = knownZoomBefore ?? (probe is { Enabled: true } ? TryMeasureZoom(measureZoom, 0) : 0);
 
         double btnScale = _runtime.SystemInfo.ZoomOutMax1080PRatio;
         double openBtnX = _captureRect.Width - 80.0 * btnScale;
@@ -159,17 +179,27 @@ internal sealed class AreaSwitchExecutor
 
         await PreciseDelayHelper.DelayAsync(_runtime, ApplyExtra(85), _ct);
         await WaitMenuCloseButtonDisappearAsync(ApplyExtra(450));
-        await waitMapStableAsync(ApplyExtra(350));
 
-        // 保证抽屉收起与大地图输入解锁最小间隔（实机测试 <268ms 后拖动会被吞输入，按 380ms/层岩 440ms 保底）
-        int minPostClickMs = ApplyExtra(string.Equals(areaName, "层岩巨渊", StringComparison.Ordinal) ? 440 : 380);
-        double elapsedSinceClick = Stopwatch.GetElapsedTime(clickDownTick).TotalMilliseconds;
-        if (elapsedSinceClick < minPostClickMs)
+        var result = new AreaSwitchResult(0, clickDownTick, switchKind);
+        if (switchKind == AreaSwitchKind.StandaloneOrRecovery)
         {
-            await PreciseDelayHelper.DelayAsync(_runtime, (int)Math.Ceiling(minPostClickMs - elapsedSinceClick), _ct);
+            await waitMapStableAsync(ApplyExtra(350));
         }
 
-        double zoomAfter = measureZoom();
+        int requiredPostClickMs = switchKind switch
+        {
+            AreaSwitchKind.StandaloneOrRecovery => TeyvatDragReadyAfterClickMs,
+            AreaSwitchKind.TeyvatSameMap => TeyvatPreZoomReadyAfterClickMs,
+            _ => CrossMapDragOrZoomReadyAfterClickMs,
+        };
+        await EnsurePostSwitchReadyAsync(result, requiredPostClickMs);
+
+        double zoomAfter = switchKind switch
+        {
+            AreaSwitchKind.StandaloneOrRecovery => TryMeasureZoom(measureZoom, knownZoomBefore ?? IndependentToTeyvatResetZoom),
+            AreaSwitchKind.IndependentToTeyvat => TryMeasureZoom(measureZoom, IndependentToTeyvatResetZoom),
+            _ => knownZoomBefore is > 0 ? knownZoomBefore.Value : measureZoom(),
+        };
         if (probe is { Enabled: true })
         {
             Point2f? expectedCenter = MapLazyAssets.Get().CountryPositions.TryGetValue(areaName, out var cp) && cp.Length >= 2
@@ -185,7 +215,36 @@ internal sealed class AreaSwitchExecutor
                 sw.Elapsed.TotalMilliseconds);
         }
 
-        return zoomAfter;
+        return result with { ZoomAfter = zoomAfter };
+    }
+
+    public async Task EnsurePostSwitchReadyAsync(AreaSwitchResult? lastSwitch, int requiredPostClickMs)
+    {
+        if (lastSwitch is not { ClickDownTick: > 0 } sw)
+        {
+            return;
+        }
+
+        int targetMs = ApplyExtra(requiredPostClickMs);
+        double elapsedMs = Stopwatch.GetElapsedTime(sw.ClickDownTick).TotalMilliseconds;
+        if (elapsedMs < targetMs)
+        {
+            await PreciseDelayHelper.DelayAsync(_runtime, (int)Math.Ceiling(targetMs - elapsedMs), _ct);
+        }
+    }
+
+    private double TryMeasureZoom(Func<double> measureZoom, double fallback)
+    {
+        try
+        {
+            double zoom = measureZoom();
+            return zoom is >= 1.0 and <= 6.0 ? zoom : fallback;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogDebug(ex, "[GeminiSwitch] 切区后读取缩放失败，使用 {Zoom:0.00}", fallback);
+            return fallback;
+        }
     }
 
     private Rect? TryFindAreaByOcr(ImageRegion ra, string areaName)
