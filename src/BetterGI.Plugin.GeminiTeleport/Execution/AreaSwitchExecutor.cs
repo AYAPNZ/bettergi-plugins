@@ -39,7 +39,8 @@ internal readonly record struct AreaSwitchResult(
 internal sealed class AreaSwitchExecutor
 {
     public const double IndependentToTeyvatResetZoom = 2.46d;
-    public const int TeyvatPreZoomReadyAfterClickMs = 175;
+    public const int TeyvatDirectClickOrZoomReadyAfterClickMs = 160;
+    public const int TeyvatPostDrawerCloseSettleMs = 25;
     public const int CrossMapDragOrZoomReadyAfterClickMs = 200;
     public const int CrossMapDirectClickOrLocateReadyAfterClickMs = 450;
     public const int TeyvatDragReadyAfterClickMs = 475;
@@ -180,16 +181,20 @@ internal sealed class AreaSwitchExecutor
         await PreciseDelayHelper.DelayAsync(_runtime, ApplyExtra(85), _ct);
         await WaitMenuCloseButtonDisappearAsync(ApplyExtra(450));
 
-        var result = new AreaSwitchResult(0, clickDownTick, switchKind);
-        if (switchKind == AreaSwitchKind.StandaloneOrRecovery)
+        if (switchKind == AreaSwitchKind.TeyvatSameMap)
+        {
+            await PreciseDelayHelper.DelayAsync(_runtime, ApplyExtra(TeyvatPostDrawerCloseSettleMs), _ct);
+        }
+        else if (switchKind == AreaSwitchKind.StandaloneOrRecovery)
         {
             await waitMapStableAsync(ApplyExtra(350));
         }
 
+        var result = new AreaSwitchResult(0, clickDownTick, switchKind);
         int requiredPostClickMs = switchKind switch
         {
             AreaSwitchKind.StandaloneOrRecovery => TeyvatDragReadyAfterClickMs,
-            AreaSwitchKind.TeyvatSameMap => TeyvatPreZoomReadyAfterClickMs,
+            AreaSwitchKind.TeyvatSameMap => TeyvatDirectClickOrZoomReadyAfterClickMs,
             _ => CrossMapDragOrZoomReadyAfterClickMs,
         };
         await EnsurePostSwitchReadyAsync(result, requiredPostClickMs);
@@ -217,6 +222,11 @@ internal sealed class AreaSwitchExecutor
 
         return result with { ZoomAfter = zoomAfter };
     }
+
+    public static int GetDirectClickOrLocateReadyAfterClickMs(AreaSwitchKind kind)
+        => kind == AreaSwitchKind.TeyvatSameMap
+            ? TeyvatDirectClickOrZoomReadyAfterClickMs
+            : CrossMapDirectClickOrLocateReadyAfterClickMs;
 
     public async Task EnsurePostSwitchReadyAsync(AreaSwitchResult? lastSwitch, int requiredPostClickMs)
     {

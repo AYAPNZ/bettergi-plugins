@@ -240,6 +240,16 @@ internal static class TeleportPathPlanner
         RouteStrategyKind WrapKind(RouteStrategyKind inner)
             => switchPrefixArea is null ? inner : RouteStrategyKind.SwitchAreaThenPlan;
 
+        bool isTeyvatSameMapSwitch = switchPrefixArea is not null
+            && string.Equals(input.CurrentMapName, MapTypes.Teyvat.ToString(), StringComparison.Ordinal)
+            && string.Equals(input.TargetMapName, MapTypes.Teyvat.ToString(), StringComparison.Ordinal);
+        double teyvatSwitchDragLockWindowMs = isTeyvatSameMapSwitch
+            ? Math.Min(
+                (AreaSwitchExecutor.TeyvatDragReadyAfterClickMs - AreaSwitchExecutor.TeyvatDirectClickOrZoomReadyAfterClickMs) * cp.ExtraDelayFactor,
+                switchPrefixMs * 0.55)
+            : 0;
+        double switchBeforeDirectClickMs = switchPrefixMs - teyvatSwitchDragLockWindowMs;
+
         bool zoomAlreadyClickable = startZoom <= clickMaxZoom + input.PrecisionThreshold;
         var (curClickX, curClickY) = TeleportClickSafeZone.PredictScreenPoint1080(
             input.TargetX,
@@ -262,7 +272,7 @@ internal static class TeleportPathPlanner
         {
             sink.Add(new PlanCandidate(
                 WrapKind(RouteStrategyKind.DirectClick),
-                switchPrefixMs + locateCost + clickExtraMs,
+                switchBeforeDirectClickMs + locateCost + clickExtraMs,
                 DragSegments: 0,
                 ZoomCount: 0,
                 SwitchAreaName: switchPrefixArea,
@@ -296,7 +306,7 @@ internal static class TeleportPathPlanner
                 double zoomCost = EstimateZoomCostMs(startZoom, targetZoom, cp);
                 sink.Add(new PlanCandidate(
                     WrapKind(RouteStrategyKind.ZoomOnly),
-                    switchPrefixMs + zoomCost + locateCost + clickExtraMs,
+                    switchBeforeDirectClickMs + zoomCost + locateCost + clickExtraMs,
                     DragSegments: 0,
                     ZoomCount: 1,
                     SwitchAreaName: switchPrefixArea,
@@ -347,6 +357,7 @@ internal static class TeleportPathPlanner
             {
                 double travelZoom = clickMaxZoom;
                 double preZoomCost = EstimateZoomCostMs(startZoom, travelZoom, cp);
+                double overlappedZoomMs = Math.Min(preZoomCost, teyvatSwitchDragLockWindowMs);
                 var (dragCost, segments) = EstimateDragPhaseCostMs(
                     input,
                     startCenter,
@@ -357,7 +368,7 @@ internal static class TeleportPathPlanner
 
                 sink.Add(new PlanCandidate(
                     WrapKind(RouteStrategyKind.ZoomAndDrag),
-                    switchPrefixMs + preZoomCost + dragCost + tailLocateCost + clickExtraMs,
+                    switchPrefixMs + preZoomCost - overlappedZoomMs + dragCost + tailLocateCost + clickExtraMs,
                     DragSegments: segments,
                     ZoomCount: 1,
                     SwitchAreaName: switchPrefixArea,
@@ -373,6 +384,7 @@ internal static class TeleportPathPlanner
             {
                 double travelZoom = input.MaxAllowedZoom;
                 double preZoomCost = EstimateZoomCostMs(startZoom, travelZoom, cp);
+                double overlappedZoomMs = Math.Min(preZoomCost, teyvatSwitchDragLockWindowMs);
                 double effTravel = TeleportClickSafeZone.GetEffectiveZoom(input.TargetMapName, travelZoom);
                 double effClick = TeleportClickSafeZone.GetEffectiveZoom(input.TargetMapName, clickMaxZoom);
                 double postZoomScale = effClick > 0 ? Math.Max(1.0, effTravel / effClick) : 1.0;
@@ -386,7 +398,7 @@ internal static class TeleportPathPlanner
 
                 sink.Add(new PlanCandidate(
                     WrapKind(RouteStrategyKind.ZoomAndDrag),
-                    switchPrefixMs + preZoomCost + dragCost + backZoomCost + locateCost + clickExtraMs,
+                    switchPrefixMs + preZoomCost - overlappedZoomMs + dragCost + backZoomCost + locateCost + clickExtraMs,
                     DragSegments: segments,
                     ZoomCount: 2,
                     SwitchAreaName: switchPrefixArea,

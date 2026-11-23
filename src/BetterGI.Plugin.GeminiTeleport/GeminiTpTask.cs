@@ -819,7 +819,12 @@ public sealed class GeminiTpTask : ITpTask
                 }
                 else
                 {
-                    await _areaSwitchExecutor.EnsurePostSwitchReadyAsync(lastAreaSwitch, AreaSwitchExecutor.CrossMapDirectClickOrLocateReadyAfterClickMs);
+                    if (lastAreaSwitch is { } areaSwitch)
+                    {
+                        await _areaSwitchExecutor.EnsurePostSwitchReadyAsync(
+                            areaSwitch, AreaSwitchExecutor.GetDirectClickOrLocateReadyAfterClickMs(areaSwitch.Kind));
+                    }
+
                     // 定位解锁后仍需保留同图拖动的 475ms 门槛。
                     (currentCenter, _, currentZoom) = await LocateInitialBigMapCenterWithRecoveryAsync(mapName, x, y, currentZoom);
                 }
@@ -848,7 +853,8 @@ public sealed class GeminiTpTask : ITpTask
             }
 
             // 6.3 拖动循环（末段刹车内兼得 VerifiedRect，免除重复 SIFT）
-            bool isNoDragPlanned = planned.Chosen.Strategy is RouteStrategyKind.DirectClick or RouteStrategyKind.ZoomOnly;
+            bool isNoDragPlanned = planned.Chosen.Strategy is RouteStrategyKind.DirectClick or RouteStrategyKind.ZoomOnly
+                || (lastAreaSwitch is { Kind: AreaSwitchKind.TeyvatSameMap } && planned.Chosen.DragSegments == 0);
             bool canSkipDragLoop = isNoDragPlanned
                 ? IsPredictedPointSafelyClickable(
                     x, y, mapName, currentCenter, currentZoom, effectiveClickMaxZoom, country,
@@ -895,7 +901,12 @@ public sealed class GeminiTpTask : ITpTask
             // 7. 最终点击前执行 1 次局部区块 Rect 精定位（若前面刹车期已同步取到且未改缩放/位置则直接复用）
             Rect bigMapRect = default;
             var switchBeforeFinalVerify = lastAreaSwitch;
-            await _areaSwitchExecutor.EnsurePostSwitchReadyAsync(lastAreaSwitch, AreaSwitchExecutor.CrossMapDirectClickOrLocateReadyAfterClickMs);
+            if (lastAreaSwitch is { } finalSwitch)
+            {
+                await _areaSwitchExecutor.EnsurePostSwitchReadyAsync(
+                    finalSwitch, AreaSwitchExecutor.GetDirectClickOrLocateReadyAfterClickMs(finalSwitch.Kind));
+            }
+
             lastAreaSwitch = null;
             for (int guard = 0; guard < 3; guard++)
             {
