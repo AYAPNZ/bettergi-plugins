@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+	<PropertyGroup>
+		<!-- 插件标识与名称，写入 plugin.json -->
+		<BgiPluginId>teabag_teleport</BgiPluginId>
+		<BgiPluginName>茶包传送</BgiPluginName>
+		<Version>1.0.0</Version>
+		<Description>来自茶包版（oldteabag）的快速拖动传送：在 ITpTask 可插拔能力下完整保留原 tea 版传送的执行逻辑与行为。</Description>
+		<!-- 插件设置界面使用 XAML -->
+		<UseWPF>true</UseWPF>
+		<!-- 不使用 OCR 插件的共享源码 -->
+		<BgiIncludeSharedSource>false</BgiIncludeSharedSource>
+	</PropertyGroup>
+
+	<!-- 识别素材，按相对路径放进插件目录 -->
+	<ItemGroup>
+		<BgiPluginContent Include="Assets\**\*.png" />
+	</ItemGroup>
+
+	<ItemGroup>
+		<!-- [ObservableProperty]、[RelayCommand] 的源码生成器不会随主程序工程传递，需要直接引用；运行时使用主程序的程序集 -->
+		<PackageReference Include="CommunityToolkit.Mvvm" Version="8.2.2" ExcludeAssets="runtime" />
+		<!-- fastdrag 渲染需 System.Windows.Forms.Screen（WinForms），与主程序 TFM 一致 -->
+		<FrameworkReference Include="Microsoft.WindowsDesktop.App.WPF" />
+		<FrameworkReference Include="Microsoft.WindowsDesktop.App.WindowsForms" />
+	</ItemGroup>
+
+</Project>

@@ -61,7 +61,7 @@ internal sealed class AreaSwitchExecutor
     public async Task<double> SwitchAreaAsync(
         string areaName,
         Func<double> measureZoom,
-        Func<int, string?, Task> waitMapStableAsync,
+        Func<int, Task> waitMapStableAsync,
         TeleportProbeSession? probe = null,
         double? knownZoomBefore = null)
     {
@@ -143,14 +143,7 @@ internal sealed class AreaSwitchExecutor
             throw new Exception($"切换区域[{areaName}]失败");
         }
 
-        if (usedOcr)
-        {
-            _logger.LogWarning("[GeminiFallback] 切换区域[{Country}]模板未命中，降级走 OCR 识别", areaName);
-        }
-        else
-        {
-            _logger.LogInformation("切换区域（模板匹配）：{Country}", areaName);
-        }
+        _logger.LogInformation(usedOcr ? "切换区域（OCR）：{Country}" : "切换区域（模板匹配）：{Country}", areaName);
 
         var rect = targetHitRect.Value;
         long clickDownTick = await FastInputHelper.FastClickCaptureAsync(
@@ -166,7 +159,7 @@ internal sealed class AreaSwitchExecutor
 
         await PreciseDelayHelper.DelayAsync(_runtime, ApplyExtra(85), _ct);
         await WaitMenuCloseButtonDisappearAsync(ApplyExtra(450));
-        await waitMapStableAsync(ApplyExtra(350), areaName);
+        await waitMapStableAsync(ApplyExtra(350));
 
         // 保证抽屉收起与大地图输入解锁最小间隔（实机测试 <268ms 后拖动会被吞输入，按 380ms/层岩 440ms 保底）
         int minPostClickMs = ApplyExtra(string.Equals(areaName, "层岩巨渊", StringComparison.Ordinal) ? 440 : 380);

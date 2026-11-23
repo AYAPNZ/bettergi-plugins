@@ -51,6 +51,8 @@ internal sealed class TeleportConfirmExecutor
         public required Rect ClickRect { get; init; }
     }
 
+    private const int OptionListPopupDelayMs = 250;
+
     private readonly GameRuntime _runtime;
     private readonly AllConfig _config;
     private readonly GeminiTeleportSettings _settings;
@@ -198,12 +200,14 @@ internal sealed class TeleportConfirmExecutor
             var status = await FastConfirmByFKeyAsync();
             if (status == FastConfirmStatus.OptionListDetected)
             {
-                await PreciseDelayHelper.DelayAsync(_runtime, ApplyExtra(45), _ct);
+                await PreciseDelayHelper.DelayAsync(_runtime, ApplyExtra(OptionListPopupDelayMs), _ct);
                 using var raOpt = _runtime.CaptureToRectArea();
                 await ClickTpPointFromUiAsync(raOpt, targetTp, probe);
             }
             else if (status != FastConfirmStatus.Entered)
             {
+                bool hasTpBtn = false;
+                bool hasOptionList = false;
                 bool hasTpBtnOrOptions = false;
                 bool hasWhiteClose = false;
                 using (var raCheck = _runtime.CaptureToRectArea())
@@ -212,11 +216,20 @@ internal sealed class TeleportConfirmExecutor
                 using (var whiteClose = raCheck.Find(_assets.MapCloseButtonWhiteRo))
                 {
                     hasWhiteClose = whiteClose.IsExist();
-                    hasTpBtnOrOptions = tpBtn.IsExist() || (mapClose.IsEmpty() && !hasWhiteClose && HasAnyMapChooseIcon(raCheck));
-                    if (hasTpBtnOrOptions)
+                    hasTpBtn = tpBtn.IsExist();
+                    hasOptionList = !hasTpBtn && mapClose.IsEmpty() && !hasWhiteClose && HasAnyMapChooseIcon(raCheck);
+                    hasTpBtnOrOptions = hasTpBtn || hasOptionList;
+                    if (hasTpBtn)
                     {
                         await ClickTpPointFromUiAsync(raCheck, targetTp, probe);
                     }
+                }
+
+                if (hasOptionList)
+                {
+                    await PreciseDelayHelper.DelayAsync(_runtime, ApplyExtra(OptionListPopupDelayMs), _ct);
+                    using var raOptCheck = _runtime.CaptureToRectArea();
+                    await ClickTpPointFromUiAsync(raOptCheck, targetTp, probe);
                 }
 
                 if (!hasTpBtnOrOptions)
@@ -235,7 +248,7 @@ internal sealed class TeleportConfirmExecutor
                     if (!isNearEdge)
                     {
                         double fallbackY = Math.Max(1.0, clickY - 10.0 * _runtime.SystemInfo.ZoomOutMax1080PRatio);
-                        _logger.LogWarning("[GeminiFallback] 精确中心点击未命中传送面板，关闭弹层后改点微偏上方(-10px)({X:0},{Y:0})", clickX, fallbackY);
+                        _logger.LogDebug("[GeminiConfirm] 精确中心点击未命中传送面板，关闭弹层后改点微偏上方(-10px)({X:0},{Y:0})", clickX, fallbackY);
                         await FastInputHelper.FastClickCaptureAsync(
                             _runtime,
                             _captureRect.Width,
@@ -253,13 +266,15 @@ internal sealed class TeleportConfirmExecutor
                         }
                         else if (fallbackStatus == FastConfirmStatus.OptionListDetected)
                         {
-                            await PreciseDelayHelper.DelayAsync(_runtime, ApplyExtra(45), _ct);
+                            await PreciseDelayHelper.DelayAsync(_runtime, ApplyExtra(OptionListPopupDelayMs), _ct);
                             using var raOpt2 = _runtime.CaptureToRectArea();
                             await ClickTpPointFromUiAsync(raOpt2, targetTp, probe);
                             confirmed = true;
                         }
                         else
                         {
+                            bool hasTpBtn2 = false;
+                            bool hasOptionList2 = false;
                             bool canTryFallbackUi = false;
                             bool fallbackWhiteClose = false;
                             using (var raFallback2 = _runtime.CaptureToRectArea())
@@ -268,12 +283,22 @@ internal sealed class TeleportConfirmExecutor
                             using (var whiteClose2 = raFallback2.Find(_assets.MapCloseButtonWhiteRo))
                             {
                                 fallbackWhiteClose = whiteClose2.IsExist();
-                                canTryFallbackUi = tpBtn2.IsExist() || (mapClose2.IsEmpty() && !fallbackWhiteClose && HasAnyMapChooseIcon(raFallback2));
-                                if (canTryFallbackUi)
+                                hasTpBtn2 = tpBtn2.IsExist();
+                                hasOptionList2 = !hasTpBtn2 && mapClose2.IsEmpty() && !fallbackWhiteClose && HasAnyMapChooseIcon(raFallback2);
+                                canTryFallbackUi = hasTpBtn2 || hasOptionList2;
+                                if (hasTpBtn2)
                                 {
                                     await ClickTpPointFromUiAsync(raFallback2, targetTp, probe);
                                     confirmed = true;
                                 }
+                            }
+
+                            if (hasOptionList2)
+                            {
+                                await PreciseDelayHelper.DelayAsync(_runtime, ApplyExtra(OptionListPopupDelayMs), _ct);
+                                using var raOptFallback2 = _runtime.CaptureToRectArea();
+                                await ClickTpPointFromUiAsync(raOptFallback2, targetTp, probe);
+                                confirmed = true;
                             }
 
                             if (!confirmed && fallbackWhiteClose)
@@ -288,7 +313,7 @@ internal sealed class TeleportConfirmExecutor
                     {
                         if (recenterAndRecomputeClickAsync is not null)
                         {
-                            _logger.LogWarning("[GeminiFallback] 点击未命中({Reason})，触发原位拖回屏幕中心重精定位补点",
+                            _logger.LogDebug("[GeminiConfirm] 点击未命中({EdgeFlag})，尝试原位拖回屏幕中心重精定位后再点",
                                 isNearEdge ? "近屏幕边缘" : "已试-10px");
                             await DismissWhitePanelIfOpenAsync();
                             var recentered = await recenterAndRecomputeClickAsync();
@@ -310,14 +335,34 @@ internal sealed class TeleportConfirmExecutor
                             var recStatus = await FastConfirmByFKeyAsync();
                             if (recStatus == FastConfirmStatus.OptionListDetected)
                             {
-                                await PreciseDelayHelper.DelayAsync(_runtime, ApplyExtra(45), _ct);
+                                await PreciseDelayHelper.DelayAsync(_runtime, ApplyExtra(OptionListPopupDelayMs), _ct);
                                 using var raOpt3 = _runtime.CaptureToRectArea();
                                 await ClickTpPointFromUiAsync(raOpt3, targetTp, probe);
                             }
                             else if (recStatus != FastConfirmStatus.Entered)
                             {
-                                using var raFallback3 = _runtime.CaptureToRectArea();
-                                await ClickTpPointFromUiAsync(raFallback3, targetTp, probe);
+                                bool needOptionListDelay = false;
+                                using (var raFallback3 = _runtime.CaptureToRectArea())
+                                using (var tpBtn3 = raFallback3.Find(_assets.TeleportButtonRo))
+                                using (var mapClose3 = raFallback3.Find(RecognitionAssets.Get("QuickTeleport", "MapCloseButton", raFallback3)))
+                                using (var whiteClose3 = raFallback3.Find(_assets.MapCloseButtonWhiteRo))
+                                {
+                                    if (!tpBtn3.IsExist() && mapClose3.IsEmpty() && !whiteClose3.IsExist() && HasAnyMapChooseIcon(raFallback3))
+                                    {
+                                        needOptionListDelay = true;
+                                    }
+                                    else
+                                    {
+                                        await ClickTpPointFromUiAsync(raFallback3, targetTp, probe);
+                                    }
+                                }
+
+                                if (needOptionListDelay)
+                                {
+                                    await PreciseDelayHelper.DelayAsync(_runtime, ApplyExtra(OptionListPopupDelayMs), _ct);
+                                    using var raOptFallback3 = _runtime.CaptureToRectArea();
+                                    await ClickTpPointFromUiAsync(raOptFallback3, targetTp, probe);
+                                }
                             }
                         }
                         else
@@ -495,7 +540,7 @@ internal sealed class TeleportConfirmExecutor
             if (reclickRect is Rect rc)
             {
                 reclickCount++;
-                _logger.LogWarning("[GeminiFallback] 二次选点点击未响应，触发原地补点第 {N} 次: {Option}", reclickCount, chosenCandidate.Text);
+                _logger.LogDebug("[GeminiConfirm] 选项列表点击未响应，原地补点第 {N} 次: {Option}", reclickCount, chosenCandidate.Text);
                 await FastInputHelper.FastClickCaptureAsync(
                     _runtime,
                     _captureRect.Width,
@@ -585,7 +630,7 @@ internal sealed class TeleportConfirmExecutor
                     // 水下/地下跨层传送会先播放约 700~900ms 切层动画再弹出面板，自动放宽一次超时避免误判
                     extendedForLayerSwitch = true;
                     popupDeadline = Environment.TickCount64 + (extendedPopupTimeoutMs - basePopupTimeoutMs);
-                    _logger.LogWarning("[GeminiFallback] 疑似水下/地下跨层切换动画，放宽传送面板等待至 {Ms}ms", extendedPopupTimeoutMs);
+                    _logger.LogDebug("[GeminiConfirm] 疑似触发水下/地下跨层动画，宽限等待传送面板弹出");
                 }
                 else
                 {
@@ -652,7 +697,7 @@ internal sealed class TeleportConfirmExecutor
                     PressConfirmKey();
                     repressCount++;
                     lastPressAt = now;
-                    _logger.LogWarning("[GeminiFallback] 按 F 后画面亮度未变化，触发容错重按 F 键（第 {N} 次）", repressCount);
+                    _logger.LogDebug("[GeminiConfirm] 阶段 2 亮度未变化，容错重按 F 键（第 {N} 次）", repressCount);
                 }
             }
             catch (Exception ex) when (ex is not OperationCanceledException)

@@ -1,0 +1,170 @@
+<UserControl x:Class="BetterGI.Plugin.TeabagTeleport.TeabagTeleportSettingsView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+             xmlns:local="clr-namespace:BetterGI.Plugin.TeabagTeleport"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
+             d:DataContext="{d:DesignInstance Type=local:TeabagTeleportSettingsViewModel}"
+             d:DesignWidth="620"
+             mc:Ignorable="d">
+
+    <!--  插件视图只使用自己声明的资源和应用级主题资源，不依赖插件页的资源  -->
+    <UserControl.Resources>
+        <Style x:Key="ParameterDescription"
+               BasedOn="{StaticResource {x:Type TextBlock}}"
+               TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{ui:ThemeResource TextFillColorTertiaryBrush}" />
+            <Setter Property="TextWrapping" Value="Wrap" />
+        </Style>
+        <Style x:Key="ParameterNumberBox"
+               BasedOn="{StaticResource {x:Type ui:NumberBox}}"
+               TargetType="ui:NumberBox">
+            <Setter Property="Width" Value="160" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="SpinButtonPlacementMode" Value="Inline" />
+        </Style>
+        <Style x:Key="ParameterRow" TargetType="Grid">
+            <Setter Property="Margin" Value="0,6" />
+        </Style>
+    </UserControl.Resources>
+
+    <StackPanel>
+        <TextBlock Style="{StaticResource ParameterDescription}"
+                   Text="在插件页“功能选择 → 传送”中选择“茶包快速传送”后生效。主程序“设置 → 传送 → 传送操作间隔倍率”对本插件不生效，本插件的缩放距离、缩放上下限与各类延时统一在此调节；其余基础传送设置仍沿用主程序“设置 → 传送”。修改在下一次传送时生效。" />
+
+        <Grid Margin="0,12,0,6" Style="{StaticResource ParameterRow}">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <StackPanel Margin="0,0,16,0" VerticalAlignment="Center">
+                <ui:TextBlock FontTypography="Body" Text="地图缩小最小距离（像素）" />
+                <TextBlock Style="{StaticResource ParameterDescription}" Text="拖图预期位移大于该像素时先缩小地图以减少拖动次数（600~5000，默认 1000）。" />
+            </StackPanel>
+            <ui:NumberBox Grid.Column="1"
+                          MaxDecimalPlaces="0"
+                          Maximum="5000"
+                          Minimum="600"
+                          SmallChange="50"
+                          Style="{StaticResource ParameterNumberBox}"
+                          Value="{Binding MapZoomOutDistance, Mode=TwoWay}" />
+        </Grid>
+
+        <Grid Style="{StaticResource ParameterRow}">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <StackPanel Margin="0,0,16,0" VerticalAlignment="Center">
+                <ui:TextBlock FontTypography="Body" Text="地图放大最大距离（像素）" />
+                <TextBlock Style="{StaticResource ParameterDescription}" Text="拖图预期位移小于该像素时按需放大地图（200~600，默认 600）。" />
+            </StackPanel>
+            <ui:NumberBox Grid.Column="1"
+                          MaxDecimalPlaces="0"
+                          Maximum="600"
+                          Minimum="200"
+                          SmallChange="50"
+                          Style="{StaticResource ParameterNumberBox}"
+                          Value="{Binding MapZoomInDistance, Mode=TwoWay}" />
+        </Grid>
+
+        <Grid Style="{StaticResource ParameterRow}">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <StackPanel Margin="0,0,16,0" VerticalAlignment="Center">
+                <ui:TextBlock FontTypography="Body" Text="最大缩放等级" />
+                <TextBlock Style="{StaticResource ParameterDescription}" Text="远距离拖图时允许缩到的最大等级上限（1.0~6.0，默认 5.0，数值越大地图缩得越小）。" />
+            </StackPanel>
+            <ui:NumberBox Grid.Column="1"
+                          MaxDecimalPlaces="1"
+                          Maximum="6"
+                          Minimum="1"
+                          SmallChange="0.1"
+                          Style="{StaticResource ParameterNumberBox}"
+                          Value="{Binding MaxZoomLevel, Mode=TwoWay}" />
+        </Grid>
+
+        <Grid Style="{StaticResource ParameterRow}">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <StackPanel Margin="0,0,16,0" VerticalAlignment="Center">
+                <ui:TextBlock FontTypography="Body" Text="最小缩放等级" />
+                <TextBlock Style="{StaticResource ParameterDescription}" Text="存在相近传送点时在目标点附近放大的下限（1.0~6.0，默认 2.0，数值越小放大越明显）。" />
+            </StackPanel>
+            <ui:NumberBox Grid.Column="1"
+                          MaxDecimalPlaces="1"
+                          Maximum="6"
+                          Minimum="1"
+                          SmallChange="0.1"
+                          Style="{StaticResource ParameterNumberBox}"
+                          Value="{Binding MinZoomLevel, Mode=TwoWay}" />
+        </Grid>
+
+        <Grid Style="{StaticResource ParameterRow}">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <StackPanel Margin="0,0,16,0" VerticalAlignment="Center">
+                <ui:TextBlock FontTypography="Body" Text="鼠标移动的时间间隔（毫秒）" />
+                <TextBlock Style="{StaticResource ParameterDescription}" Text="拖动地图时分步移动鼠标的步进间隔（1~100 ms，默认 10 ms）。" />
+            </StackPanel>
+            <ui:NumberBox Grid.Column="1"
+                          MaxDecimalPlaces="0"
+                          Maximum="100"
+                          Minimum="1"
+                          SmallChange="1"
+                          Style="{StaticResource ParameterNumberBox}"
+                          Value="{Binding StepIntervalMilliseconds, Mode=TwoWay}" />
+        </Grid>
+
+        <Grid Style="{StaticResource ParameterRow}">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <StackPanel Margin="0,0,16,0" VerticalAlignment="Center">
+                <ui:TextBlock FontTypography="Body" Text="传送操作延时（毫秒）" />
+                <TextBlock Style="{StaticResource ParameterDescription}" Text="缩放滑块拖动、按住/松开、切区弹层与按 F 确认等单步操作基准延时（10~200 ms，默认 50 ms）。" />
+            </StackPanel>
+            <ui:NumberBox Grid.Column="1"
+                          MaxDecimalPlaces="0"
+                          Maximum="200"
+                          Minimum="10"
+                          SmallChange="5"
+                          Style="{StaticResource ParameterNumberBox}"
+                          Value="{Binding TeleportOperationDelayMilliseconds, Mode=TwoWay}" />
+        </Grid>
+
+        <Grid Style="{StaticResource ParameterRow}">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <StackPanel Margin="0,0,16,0" VerticalAlignment="Center">
+                <ui:TextBlock FontTypography="Body" Text="传送整体识别延时" />
+                <TextBlock Style="{StaticResource ParameterDescription}" Text="推荐 0（动态跑道自适应）；范围 0~5，低配电脑或传送异常时可适当调高。" />
+                <TextBlock Margin="0,2,0,0"
+                           Style="{StaticResource ParameterDescription}"
+                           Text="{Binding DelayModeDescription, Mode=OneWay}" />
+            </StackPanel>
+            <ui:NumberBox Grid.Column="1"
+                          MaxDecimalPlaces="1"
+                          Maximum="5"
+                          Minimum="0"
+                          SmallChange="0.5"
+                          Style="{StaticResource ParameterNumberBox}"
+                          Value="{Binding MapZoomDistanceForce, Mode=TwoWay}" />
+        </Grid>
+
+        <ui:Button Margin="0,12,0,0"
+                   Command="{Binding ResetToDefaultsCommand}"
+                   Content="恢复默认参数"
+                   Icon="{ui:SymbolIcon ArrowReset24}" />
+    </StackPanel>
+</UserControl>

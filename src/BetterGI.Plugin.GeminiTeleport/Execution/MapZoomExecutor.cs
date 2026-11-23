@@ -104,7 +104,7 @@ internal sealed class MapZoomExecutor
                 }
             }
 
-            _logger.LogWarning("[GeminiFallback] 滚轮缩放未完全到位({Cur:0.00}→{Target:0.00})，降级走滑块补齐", afterWheel, targetZoom);
+            _logger.LogDebug("[GeminiZoom] 滚轮未完全到位({Cur:0.00}→{Target:0.00})，回退滑块补齐", afterWheel, targetZoom);
             return await AdjustBySliderAsync(afterWheel, targetZoom, measureZoom, probe);
         }
 

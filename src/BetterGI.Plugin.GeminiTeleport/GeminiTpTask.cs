@@ -231,43 +231,9 @@ public sealed class GeminiTpTask : ITpTask
             catch (TpPointNotActivate e)
             {
                 lastWasTpPointNotActivate = true;
-                bool inBigMap = false;
-                bool hasWhiteClose = false;
-                bool mapCloseEmpty = false;
-                try
-                {
-                    using var raCatch = _runtime.CaptureToRectArea();
-                    inBigMap = IsInBigMapUiViaAssets(raCatch);
-                    using var wc = raCatch.Find(_assets.MapCloseButtonWhiteRo);
-                    hasWhiteClose = wc.IsExist();
-                    using var mc = raCatch.Find(RecognitionAssets.Get("QuickTeleport", "MapCloseButton", raCatch));
-                    mapCloseEmpty = mc.IsEmpty();
-                }
-                catch
-                {
-                    // 保底视为不确定界面状态
-                }
-
-                if (hasWhiteClose || (inBigMap && mapCloseEmpty))
-                {
-                    _runtime.Input.Foreground.Keyboard.KeyPress(User32.VK.VK_ESCAPE);
-                    await _runtime.Delay(ApplyExtra(160), _ct);
-                    _logger.LogWarning(
-                        "[GeminiFallback] 捕获 TpPointNotActivate({Msg}) 且存在未关闭弹层，按 ESC 仅关闭弹层并保留大地图（重试 {Attempt}/3）",
-                        e.Message, i + 1);
-                }
-                else if (inBigMap)
-                {
-                    _logger.LogWarning(
-                        "[GeminiFallback] 捕获 TpPointNotActivate({Msg}) 时大地图已处于干净状态，跳过 ESC 保留当前视野（重试 {Attempt}/3）",
-                        e.Message, i + 1);
-                }
-                else
-                {
-                    _logger.LogWarning(
-                        "[GeminiFallback] 捕获 TpPointNotActivate({Msg}) 时已不在大地图界面，直接进入重试重新开图（重试 {Attempt}/3）",
-                        e.Message, i + 1);
-                }
+                _runtime.Input.Foreground.Keyboard.KeyPress(User32.VK.VK_ESCAPE);
+                await _runtime.Delay(250, _ct);
+                _logger.LogWarning("{Msg} 重试（{Attempt}/3）", e.Message, i + 1);
             }
             catch (Exception e) when (e is NormalEndException || e is TaskCanceledException)
             {
@@ -280,7 +246,6 @@ public sealed class GeminiTpTask : ITpTask
                 _logger.LogDebug(e, "传送失败异常详情");
                 _runtime.Input.Foreground.Mouse.LeftButtonUp();
                 await new ReturnMainUiTask(_runtime).Start(_ct);
-                await _runtime.Delay(800, _ct);
             }
         }
 
@@ -564,12 +529,19 @@ public sealed class GeminiTpTask : ITpTask
                     out alreadyInBigMap);
             }
 
-            // 2. 并行打开大地图（若已在大地图内则直接跳过 OpenBigMap）
+            // 2. 并行打开大地图（若已在大地图内则直接跳过 OpenBigMap；失败重试时持续尝试直至进入大地图）
             if (!alreadyInBigMap)
             {
                 using (probe.MeasureStage("OpenBigMap"))
                 {
-                    await OpenBigMapUi(1, mapName);
+                    if (retryTimes > 0)
+                    {
+                        await OpenBigMapUiUntilAppearAsync(mapName);
+                    }
+                    else
+                    {
+                        await OpenBigMapUi(1, mapName);
+                    }
                 }
             }
 
@@ -580,7 +552,7 @@ public sealed class GeminiTpTask : ITpTask
                 _logger,
                 _ct);
 
-            // 3. 单帧合并完成：校验确实在大地图界面 + 地下切地上 + 初始缩放读取
+            // 3. 单帧合并完成：地下图层切回地上 + 初始缩放读取
             double currentZoom = await EnsureGroundLayerAndReadZoomAsync(mapName);
 
             // 若上次因 TpPointNotActivate 失败，本次先把缩放拉至 5.5 稳住边缘特征识别
@@ -591,32 +563,11 @@ public sealed class GeminiTpTask : ITpTask
             }
 
             // 4. 确定开图初始中心点（单状态维护，尽量一次 Rect 定位兼得中心与校验框）
-            Point2f currentCenter = default;
+            Point2f currentCenter;
             Rect? verifiedBigMapRect = null;
             string currentMap = mapName;
 
-            bool reusedNonTeyvatOnRetry = false;
-            if (willForceCrossMapSwitch && pullZoomForEdgeRecognition && !isTeyvat)
-            {
-                Rect quickNonTeyvatRect = TryGetBigMapRectQuick(mapName, priorCenter: null, currentZoom);
-                if (quickNonTeyvatRect != default)
-                {
-                    verifiedBigMapRect = quickNonTeyvatRect;
-                    currentCenter = new Point2f(
-                        quickNonTeyvatRect.X + quickNonTeyvatRect.Width / 2f,
-                        quickNonTeyvatRect.Y + quickNonTeyvatRect.Height / 2f);
-                    willForceCrossMapSwitch = false;
-                    reusedNonTeyvatOnRetry = true;
-                    probe.SetPositionInfo("RetryReusedNonTeyvatRect", currentCenter, currentZoom, false, null, null, false);
-                    _logger.LogWarning("[GeminiFallback] 重试时确认已位于目标独立地图({Map})界面，跳过重复跨图切换", mapName);
-                }
-            }
-
-            if (reusedNonTeyvatOnRetry)
-            {
-                // 已直接复用重试前的目标独立地图视野矩形与中心点
-            }
-            else if (willForceCrossMapSwitch)
+            if (willForceCrossMapSwitch)
             {
                 if (returningFromIndependentMapToTeyvat)
                 {
@@ -634,7 +585,7 @@ public sealed class GeminiTpTask : ITpTask
 
                     currentCenter = hasNearest
                         ? nearestCenter
-                        : (await LocateInitialBigMapCenterWithRecoveryAsync(mapName, x, y, currentZoom, pullZoomForEdgeRecognition)).Center;
+                        : (await LocateInitialBigMapCenterWithRecoveryAsync(mapName, x, y, currentZoom)).Center;
                     probe.SetPositionInfo("CrossMapReturnSwitch", currentCenter, currentZoom, false, null, null, false);
                 }
                 else
@@ -675,8 +626,7 @@ public sealed class GeminiTpTask : ITpTask
                                     mapName,
                                     x,
                                     y,
-                                    currentZoom,
-                                    pullZoomForEdgeRecognition);
+                                    currentZoom);
                                 LearnedSwitchCenters[mapName] = currentCenter;
                             }
 
@@ -721,8 +671,7 @@ public sealed class GeminiTpTask : ITpTask
                             mapName,
                             x,
                             y,
-                            currentZoom,
-                            pullZoomForEdgeRecognition);
+                            currentZoom);
                         probe.SetPositionInfo(
                             "L2_FallbackAfterEdge",
                             currentCenter,
@@ -744,8 +693,7 @@ public sealed class GeminiTpTask : ITpTask
                         mapName,
                         x,
                         y,
-                        currentZoom,
-                        pullZoomForEdgeRecognition);
+                        currentZoom);
                     probe.SetPositionInfo(
                         alreadyInBigMap ? $"OpenedInBigMap+{posSource}" : posSource,
                         currentCenter,
@@ -904,7 +852,7 @@ public sealed class GeminiTpTask : ITpTask
                 // 点击前仍未落入安全区且画面极暗，触发切区自救避免盲拖
                 if (guard >= 1 && IsMapScreenTooDark(mapName, customThreshold: null, out double guardDarkVal))
                 {
-                    _logger.LogWarning("[GeminiFallback] 点击前地图过暗({B:0.0})，触发切区自救", guardDarkVal);
+                    _logger.LogWarning("[GeminiGuard] 点击前地图过暗({B:0.0})，触发切区自救", guardDarkVal);
                     var (jumpedCenter, jumpedZoom) = await ForceJumpToTargetAreaAsync(x, y, mapName, probe, currentZoom);
                     currentZoom = jumpedZoom;
                     if (jumpedCenter is Point2f jc)
@@ -923,7 +871,6 @@ public sealed class GeminiTpTask : ITpTask
                     currentZoom = await _zoomExecutor.AdjustZoomAsync(currentZoom, effectiveClickMaxZoom, ReadCurrentZoomLevel, probe);
                 }
 
-                _logger.LogWarning("[GeminiFallback] 点击前终检未落入安全区(guard={Guard})，触发纠偏短拖", guard);
                 try
                 {
                     var guardDrag = await _dragExecutor.ExecuteDragStepAsync(
@@ -1156,37 +1103,6 @@ public sealed class GeminiTpTask : ITpTask
                 anomalyStreak = 0;
                 darkStreak = 0;
 
-                // 若跨图切换黑屏导致缩放读数陈旧（整段比例偏离 0.62~1.38 且方向准确），重读缩放并视情况缩小继续拖
-                if (outcome.Cosine >= 0.90
-                    && outcome.ExpectedWorldDist > 400
-                    && (outcome.Ratio < 0.62 || outcome.Ratio > 1.38))
-                {
-                    double refreshedZoom = ReadCurrentZoomLevel();
-                    if (Math.Abs(refreshedZoom - currentZoom) > 0.25)
-                    {
-                        _logger.LogWarning(
-                            "[GeminiFallback] 拖移比例偏离预期(ratio={Ratio:0.00}, cos={Cos:0.00})，重读缩放纠正 {OldZ:0.00}→{NewZ:0.00}",
-                            outcome.Ratio, outcome.Cosine, currentZoom, refreshedZoom);
-                        currentZoom = refreshedZoom;
-                        verifiedRect = null;
-
-                        double refreshedEffZoom = TeleportClickSafeZone.GetEffectiveZoom(mapName, currentZoom);
-                        double remDxRef = _tpConfig.MapScaleFactor * (targetX - currentCenter.X) / refreshedEffZoom;
-                        double remDyRef = _tpConfig.MapScaleFactor * (targetY - currentCenter.Y) / refreshedEffZoom;
-                        double remDistAtRefreshed = Math.Sqrt(remDxRef * remDxRef + remDyRef * remDyRef);
-                        if (_tpConfig.MapZoomEnabled && currentZoom < clickMaxZoom - 0.5 && remDistAtRefreshed > 1200)
-                        {
-                            double targetTravelZoom = Math.Min(clickMaxZoom, _settings.MaxZoomLevel);
-                            _logger.LogWarning(
-                                "[GeminiFallback] 纠偏后缩放过近({Cur:0.00})且剩余屏距 {Rem:0}px，自动缩至 {Target:0.00} 加速余段拖动",
-                                currentZoom, remDistAtRefreshed, targetTravelZoom);
-                            currentZoom = await _zoomExecutor.AdjustZoomAsync(currentZoom, targetTravelZoom, ReadCurrentZoomLevel, probe);
-                        }
-
-                        continue;
-                    }
-                }
-
                 if (outcome.VerifiedRect != default)
                 {
                     var rectCenter = new Point2f(
@@ -1289,7 +1205,6 @@ public sealed class GeminiTpTask : ITpTask
                     if (anomalyStreak == 1 && currentZoom < 3.8 && _tpConfig.MapZoomEnabled)
                     {
                         // 渊下宫等独立图放大过头会导致特征点过少，先拉远至 4.4 让周边岛屿入镜再试
-                        _logger.LogWarning("[GeminiFallback] 独立地图({Map})缩放过近({Z:0.00})定位异常，自动拉远至 4.40 重试", mapName, currentZoom);
                         currentZoom = await _zoomExecutor.AdjustZoomAsync(currentZoom, 4.4, ReadCurrentZoomLevel, probe);
                         var afterOut = TryLocateCenterFull(mapName);
                         if (afterOut is Point2f pOut)
@@ -1316,8 +1231,8 @@ public sealed class GeminiTpTask : ITpTask
 
                     _logger.LogWarning(
                         isDark
-                            ? $"[GeminiFallback] 识别异常且地图极暗({darkBrightness:0.0})，触发切区恢复"
-                            : $"[GeminiFallback] 累计第 {totalAnomalyCount} 次拖动识别异常，强制切区恢复");
+                            ? $"[GeminiDrag] 识别异常且地图极暗({darkBrightness:0.0})，触发切区恢复"
+                            : $"[GeminiDrag] 累计第 {totalAnomalyCount} 次拖动识别异常，强制切区恢复");
                     var (jumpedCenter, jumpedZoom) = await ForceJumpToTargetAreaAsync(targetX, targetY, mapName, probe, currentZoom);
                     currentZoom = jumpedZoom;
                     currentCenter = (jumpedCenter is Point2f jc ? TryLocateCenterLocal(mapName, jc, 350, currentZoom) : null)
@@ -1342,7 +1257,7 @@ public sealed class GeminiTpTask : ITpTask
                 }
                 else
                 {
-                    _logger.LogWarning("[GeminiFallback] 全图 Knn 匹配未命中，立即切区恢复至目标区域");
+                    _logger.LogWarning("[GeminiDrag] 全图 Knn 匹配未命中，立即切区恢复至目标区域");
                     var (jumpedCenter, jumpedZoom) = await ForceJumpToTargetAreaAsync(targetX, targetY, mapName, probe, currentZoom);
                     currentZoom = jumpedZoom;
                     if (jumpedCenter is Point2f jc)
@@ -1364,7 +1279,7 @@ public sealed class GeminiTpTask : ITpTask
                     throw new RetryException("地图亮度过低，重新传送");
                 }
 
-                _logger.LogWarning("[GeminiFallback] 多段拖动后仍处极暗区域({B:0.0})，触发切区恢复", lateDark);
+                _logger.LogWarning("[GeminiDrag] 多段拖动后仍处极暗区域({B:0.0})，触发切区恢复", lateDark);
                 var (jumpedCenter, jumpedZoom) = await ForceJumpToTargetAreaAsync(targetX, targetY, mapName, probe, currentZoom);
                 currentZoom = jumpedZoom;
                 if (jumpedCenter is Point2f jc)
@@ -1556,8 +1471,7 @@ public sealed class GeminiTpTask : ITpTask
         string mapName,
         double targetX,
         double targetY,
-        double currentZoom,
-        bool preferTargetPriorFirst = false)
+        double currentZoom)
     {
         // L2a：新鲜导航先验（<= 5000ms）作局部搜索
         var scene = MapManager.GetMap(mapName, _mapMatchingMethod);
@@ -1575,15 +1489,6 @@ public sealed class GeminiTpTask : ITpTask
             }
         }
 
-        if (preferTargetPriorFirst)
-        {
-            var pTargetFirst = TryLocateCenterLocal(mapName, new Point2f((float)targetX, (float)targetY), radiusGenshin: 500, currentZoom);
-            if (pTargetFirst is Point2f hitTargetFirst)
-            {
-                return (hitTargetFirst, "L2_BigMapLocal_TargetRetry", currentZoom);
-            }
-        }
-
         // L2b：同图上次传送落地坐标（仅作为宽半径局部 SIFT 窗口先验，不直接信任）
         if (NavigationPositionCache.TryGetLastLandingGenshinPrior(mapName, out var lastLanding))
         {
@@ -1595,13 +1500,10 @@ public sealed class GeminiTpTask : ITpTask
         }
 
         // L2c：目标坐标周边（半径 500）
-        if (!preferTargetPriorFirst)
+        var pTarget = TryLocateCenterLocal(mapName, new Point2f((float)targetX, (float)targetY), radiusGenshin: 500, currentZoom);
+        if (pTarget is Point2f hitTarget)
         {
-            var pTarget = TryLocateCenterLocal(mapName, new Point2f((float)targetX, (float)targetY), radiusGenshin: 500, currentZoom);
-            if (pTarget is Point2f hitTarget)
-            {
-                return (hitTarget, "L2_BigMapLocal_Target", currentZoom);
-            }
+            return (hitTarget, "L2_BigMapLocal_Target", currentZoom);
         }
 
         // L3：全图盲搜
@@ -1616,7 +1518,6 @@ public sealed class GeminiTpTask : ITpTask
         double zoomNow = currentZoom;
         if (Math.Abs(zoomNow - recZoom) > 0.3)
         {
-            _logger.LogWarning("[GeminiFallback] 初始全图定位失败，缩放自救 {Cur:0.00}→{Target:0.00} 后重试", zoomNow, recZoom);
             zoomNow = await _zoomExecutor.AdjustZoomAsync(zoomNow, recZoom, ReadCurrentZoomLevel);
             await PreciseDelayHelper.DelayAsync(_runtime, 140, _ct);
             var afterZoom = TryLocateCenterFull(mapName);
@@ -1627,7 +1528,6 @@ public sealed class GeminiTpTask : ITpTask
         }
 
         // 自救 2：强制切换到目标区域再定位
-        _logger.LogWarning("[GeminiFallback] 初始缩放自救仍未定位，强制切区至目标附近恢复");
         var (jumpedCenter, afterSwitchZoom) = await ForceJumpToTargetAreaAsync(targetX, targetY, mapName, probe: null, zoomNow);
         var afterSwitch = (jumpedCenter is Point2f jc ? TryLocateCenterLocal(mapName, jc, radiusGenshin: 350, afterSwitchZoom) : null)
                           ?? TryLocateCenterFull(mapName)
@@ -2237,17 +2137,241 @@ public sealed class GeminiTpTask : ITpTask
         return false;
     }
 
-    private Task WaitMapStableOrTimeoutAsync(int timeoutMs)
-        => WaitMapStableOrTimeoutAsync(timeoutMs, contextAreaName: null);
+    private async Task OpenBigMapUiUntilAppearAsync(string? mapName, int timeoutMs = 12_000)
+    {
+        using (var raInit = _runtime.CaptureToRectArea())
+        {
+            if (IsInBigMapUiViaAssets(raInit))
+            {
+                return;
+            }
+        }
 
-    private async Task WaitMapStableOrTimeoutAsync(int timeoutMs, string? contextAreaName)
+        _runtime.Input.ReleaseAll();
+        await PreciseDelayHelper.DelayAsync(_runtime, 5, _ct);
+
+        var sw = Stopwatch.StartNew();
+        long totalDeadline = Environment.TickCount64 + ApplyExtra(timeoutMs) + GetExtraBigMapRenderMs(mapName);
+        int pressCount = 0;
+        int escRecoveryCount = 0;
+        long nonMainUiSinceTick = 0;
+        bool triedMapInUnknownUi = false;
+
+        const int swallowProbeMs = 100;
+        int renderWaitMs = ApplyExtra(1200) + GetExtraBigMapRenderMs(mapName);
+        int unknownTryMapDelayMs = ApplyExtra(180);
+        int unknownEscDelayMs = ApplyExtra(450);
+        double scale = _runtime.SystemInfo.ScaleTo1080PRatio;
+
+        void LogRetryOpenSuccessIfNeeded()
+        {
+            if (pressCount > 1 || escRecoveryCount > 0)
+            {
+                _logger.LogWarning(
+                    "[GeminiOpen] 重试开图经 {PressCount} 次按 M（清障 {EscCount} 次，耗时 {Ms:0}ms）后成功进入大地图",
+                    pressCount, escRecoveryCount, sw.Elapsed.TotalMilliseconds);
+            }
+        }
+
+        while (Environment.TickCount64 < totalDeadline)
+        {
+            _ct.ThrowIfCancellationRequested();
+
+            bool inBigMap;
+            bool inMainUi;
+            bool isLoading;
+            using (var ra = _runtime.CaptureToRectArea())
+            {
+                inBigMap = IsInBigMapUiViaAssets(ra);
+                inMainUi = !inBigMap && Bv.IsInMainUi(ra);
+                isLoading = !inBigMap && !inMainUi && TeleportLoadingDetector.IsLoadingScreen(ra.SrcMat, scale);
+            }
+
+            if (inBigMap)
+            {
+                LogRetryOpenSuccessIfNeeded();
+                return;
+            }
+
+            if (inMainUi)
+            {
+                nonMainUiSinceTick = 0;
+                triedMapInUnknownUi = false;
+
+                _runtime.Input.Foreground.SimulateAction(GIActions.OpenMap);
+                pressCount++;
+
+                bool leftMainUi = false;
+                long probeDeadline = Math.Min(Environment.TickCount64 + swallowProbeMs, totalDeadline);
+                while (Environment.TickCount64 < probeDeadline)
+                {
+                    _ct.ThrowIfCancellationRequested();
+                    bool probeBigMap;
+                    bool probeMainUi;
+                    using (var raP = _runtime.CaptureToRectArea())
+                    {
+                        probeBigMap = IsInBigMapUiViaAssets(raP);
+                        probeMainUi = !probeBigMap && Bv.IsInMainUi(raP);
+                    }
+
+                    if (probeBigMap)
+                    {
+                        LogRetryOpenSuccessIfNeeded();
+                        return;
+                    }
+
+                    if (!probeMainUi)
+                    {
+                        leftMainUi = true;
+                        break;
+                    }
+
+                    await PreciseDelayHelper.DelayAsync(_runtime, 15, _ct);
+                }
+
+                if (leftMainUi)
+                {
+                    long renderDeadline = Math.Min(Environment.TickCount64 + renderWaitMs, totalDeadline);
+                    while (Environment.TickCount64 < renderDeadline)
+                    {
+                        _ct.ThrowIfCancellationRequested();
+                        bool waitBigMap;
+                        bool waitMainUi;
+                        using (var raW = _runtime.CaptureToRectArea())
+                        {
+                            waitBigMap = IsInBigMapUiViaAssets(raW);
+                            waitMainUi = !waitBigMap && Bv.IsInMainUi(raW);
+                        }
+
+                        if (waitBigMap)
+                        {
+                            LogRetryOpenSuccessIfNeeded();
+                            return;
+                        }
+
+                        if (waitMainUi)
+                        {
+                            break;
+                        }
+
+                        await PreciseDelayHelper.DelayAsync(_runtime, 15, _ct);
+                    }
+                }
+
+                continue;
+            }
+
+            if (isLoading)
+            {
+                nonMainUiSinceTick = 0;
+                triedMapInUnknownUi = false;
+                await PreciseDelayHelper.DelayAsync(_runtime, 80, _ct);
+                continue;
+            }
+
+            long now = Environment.TickCount64;
+            if (nonMainUiSinceTick == 0)
+            {
+                nonMainUiSinceTick = now;
+            }
+
+            long unknownElapsed = now - nonMainUiSinceTick;
+            if (!triedMapInUnknownUi && unknownElapsed >= unknownTryMapDelayMs)
+            {
+                triedMapInUnknownUi = true;
+                _runtime.Input.Foreground.SimulateAction(GIActions.OpenMap);
+                pressCount++;
+
+                long unknownPollDeadline = Math.Min(Environment.TickCount64 + ApplyExtra(500), totalDeadline);
+                while (Environment.TickCount64 < unknownPollDeadline)
+                {
+                    _ct.ThrowIfCancellationRequested();
+                    bool uBigMap;
+                    bool uMainUi;
+                    using (var raU = _runtime.CaptureToRectArea())
+                    {
+                        uBigMap = IsInBigMapUiViaAssets(raU);
+                        uMainUi = !uBigMap && Bv.IsInMainUi(raU);
+                    }
+
+                    if (uBigMap)
+                    {
+                        LogRetryOpenSuccessIfNeeded();
+                        return;
+                    }
+
+                    if (uMainUi)
+                    {
+                        nonMainUiSinceTick = 0;
+                        triedMapInUnknownUi = false;
+                        break;
+                    }
+
+                    await PreciseDelayHelper.DelayAsync(_runtime, 20, _ct);
+                }
+            }
+            else if (triedMapInUnknownUi && unknownElapsed >= unknownEscDelayMs)
+            {
+                escRecoveryCount++;
+                if (escRecoveryCount % 3 == 1)
+                {
+                    await _welkinTask.Start(_ct);
+                }
+
+                bool checkBigMap;
+                bool checkMainUi;
+                using (var raCheck = _runtime.CaptureToRectArea())
+                {
+                    checkBigMap = IsInBigMapUiViaAssets(raCheck);
+                    checkMainUi = !checkBigMap && Bv.IsInMainUi(raCheck);
+                }
+
+                if (checkBigMap)
+                {
+                    LogRetryOpenSuccessIfNeeded();
+                    return;
+                }
+
+                if (checkMainUi)
+                {
+                    nonMainUiSinceTick = 0;
+                    triedMapInUnknownUi = false;
+                    continue;
+                }
+
+                _runtime.Input.Foreground.Keyboard.KeyPress(User32.VK.VK_ESCAPE);
+                nonMainUiSinceTick = 0;
+                triedMapInUnknownUi = false;
+                await PreciseDelayHelper.DelayAsync(_runtime, ApplyExtra(260), _ct);
+            }
+            else
+            {
+                await PreciseDelayHelper.DelayAsync(_runtime, 40, _ct);
+            }
+        }
+
+        using (var raFinal = _runtime.CaptureToRectArea())
+        {
+            if (IsInBigMapUiViaAssets(raFinal))
+            {
+                LogRetryOpenSuccessIfNeeded();
+                return;
+            }
+        }
+
+        _logger.LogWarning(
+            "[GeminiOpen] 重试开图持续尝试 {Ms:0}ms（按 M {PressCount} 次，清障 {EscCount} 次）仍未进入大地图",
+            sw.Elapsed.TotalMilliseconds, pressCount, escRecoveryCount);
+        throw new RetryException("重试传送连续尝试打开大地图超时，请检查按键绑定中「打开地图」按键设置是否和原神游戏中一致！");
+    }
+
+    private async Task WaitMapStableOrTimeoutAsync(int timeoutMs)
     {
         long deadline = Environment.TickCount64 + timeoutMs;
         var prev = new Vec3b[MapDragExecutor.MapSamplePointCount];
         var cur = new Vec3b[MapDragExecutor.MapSamplePointCount];
         bool hasPrev = false;
         int hits = 0;
-        bool extendedForDarkRender = false;
 
         while (Environment.TickCount64 < deadline)
         {
@@ -2257,28 +2381,6 @@ public sealed class GeminiTpTask : ITpTask
                 using var ra = _runtime.CaptureToRectArea();
                 if (IsInBigMapUiViaAssets(ra) && MapDragExecutor.TryCaptureCentralMapSamples(ra.SrcMat, cur))
                 {
-                    if (MapDragExecutor.IsMapSampleFlat(cur, maxRange: 10))
-                    {
-                        double lum = MapDragExecutor.ComputeAverageSampleLuminance(cur);
-                        if (lum < 42.0)
-                        {
-                            // 跨图切换时游戏会短暂展示平坦暗黑过渡底图，不可把它误判为“新地图已停稳”
-                            hits = 0;
-                            hasPrev = false;
-                            if (!extendedForDarkRender)
-                            {
-                                extendedForDarkRender = true;
-                                deadline = Math.Max(deadline, Environment.TickCount64 + ApplyExtra(950));
-                                _logger.LogWarning(
-                                    "[GeminiFallback] 切区[{Area}]后检测到跨图黑屏过渡(亮度={Lum:0.0})，延长等待直至新地图渲染完成",
-                                    contextAreaName ?? "未知", lum);
-                            }
-
-                            await PreciseDelayHelper.DelayAsync(_runtime, 15, _ct);
-                            continue;
-                        }
-                    }
-
                     if (hasPrev && MapDragExecutor.AreMapSamplesClose(cur, prev, maxChannelDiff: 2))
                     {
                         if (++hits >= 2)
@@ -2329,8 +2431,6 @@ public sealed class GeminiTpTask : ITpTask
 
         if (clickRect is Rect cr)
         {
-            int settleMs = ApplyExtra(260);
-            _logger.LogWarning("[GeminiFallback] 检测到地下图层，已切回地上图层并等待 {Ms}ms 稳定", settleMs);
             await FastInputHelper.FastClickCaptureAsync(
                 _runtime,
                 w,
@@ -2340,11 +2440,11 @@ public sealed class GeminiTpTask : ITpTask
                 preDownMs: FastInputHelper.DefaultPreDownMs,
                 holdMs: FastInputHelper.DefaultClickHoldMs,
                 _ct);
-            await _runtime.Delay(settleMs, _ct);
+            await _runtime.Delay(170, _ct);
         }
     }
 
-    private async Task<double> EnsureGroundLayerAndReadZoomAsync(string? mapName)
+    private async Task<double> EnsureGroundLayerAndReadZoomAsync(string? mapName = null)
     {
         Rect? switchClickRect = null;
         int capW = _captureRect.Width;
@@ -2376,8 +2476,8 @@ public sealed class GeminiTpTask : ITpTask
 
         if (!inBigMap)
         {
-            _logger.LogWarning("[GeminiFallback] 检测到已意外脱离大地图界面，立即重新打开大地图后再读取缩放");
-            await OpenBigMapUi(1, mapName);
+            _logger.LogWarning("[GeminiOpen] 检测到未处于大地图界面，持续重试打开大地图后再读取缩放");
+            await OpenBigMapUiUntilAppearAsync(mapName);
             using var raRetry = _runtime.CaptureToRectArea();
             if (!IsInBigMapUiViaAssets(raRetry))
             {
@@ -2402,8 +2502,6 @@ public sealed class GeminiTpTask : ITpTask
 
         if (switchClickRect is Rect sr)
         {
-            int settleMs = ApplyExtra(260);
-            _logger.LogWarning("[GeminiFallback] 检测到地下图层，已切回地上图层并等待 {Ms}ms 稳定", settleMs);
             await FastInputHelper.FastClickCaptureAsync(
                 _runtime,
                 capW,
@@ -2413,7 +2511,7 @@ public sealed class GeminiTpTask : ITpTask
                 preDownMs: FastInputHelper.DefaultPreDownMs,
                 holdMs: FastInputHelper.DefaultClickHoldMs,
                 _ct);
-            await _runtime.Delay(settleMs, _ct);
+            await _runtime.Delay(170, _ct);
             return ReadCurrentZoomLevel();
         }
 

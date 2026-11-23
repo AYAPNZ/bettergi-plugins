@@ -238,7 +238,6 @@ internal sealed class MapDragExecutor
             double[] stepWeights = GenerateCosineStepWeights(steps);
             double accRatio = 0;
             bool midChecked = false;
-            long dragMotionStartTick = Stopwatch.GetTimestamp();
 
             for (int i = 0; i < steps; i++)
             {
@@ -255,12 +254,7 @@ internal sealed class MapDragExecutor
 
                 await PreciseDelayHelper.DelayAsync(_runtime, stepInterval, _ct);
 
-                double elapsedMotionMs = Stopwatch.GetElapsedTime(dragMotionStartTick).TotalMilliseconds;
-                if (!midChecked
-                    && hasSample
-                    && steps > 4
-                    && i >= (steps * 2) / 3
-                    && elapsedMotionMs >= ApplyExtra(75))
+                if (!midChecked && hasSample && steps > 3 && i >= steps / 2)
                 {
                     midChecked = true;
                     using var snapMid = _runtime.CaptureToRectArea();
@@ -271,7 +265,7 @@ internal sealed class MapDragExecutor
                         if (escBtn.IsExist())
                         {
                             blockedByPopup = true;
-                            _logger.LogWarning("[GeminiFallback] 拖动中检测到弹层遮挡，按 ESC 关闭并重选跑道");
+                            _logger.LogWarning("[GeminiDrag] 检测到弹层遮挡拖动，按 ESC 关闭后重试");
                             _runtime.Input.Foreground.Mouse.LeftButtonUp();
                             isMouseDown = false;
                             await PreciseDelayHelper.DelayAsync(_runtime, ApplyExtra(160), _ct);
@@ -279,12 +273,9 @@ internal sealed class MapDragExecutor
                             await PreciseDelayHelper.DelayAsync(_runtime, ApplyExtra(220), _ct);
                             break;
                         }
-                        else if (!sampleIsFlat && dragLenPx >= 120)
+                        else if (!sampleIsFlat && dragLenPx >= 120 && _settings.StepIntervalMilliseconds > 6)
                         {
                             midCheckZeroMove = true;
-                            _logger.LogWarning(
-                                "[GeminiFallback] 拖动中段采样未动(已耗时 {Ms:0}ms)，提前终止并拉黑起点({SX:0},{SY:0})重选跑道",
-                                elapsedMotionMs, startPt.X, startPt.Y);
                             break;
                         }
                     }
@@ -298,7 +289,7 @@ internal sealed class MapDragExecutor
                     hasSample ? sampleBefore : null,
                     expectMotion: rawExpectedWorldDist > 180 && !sampleIsFlat,
                     dragLenPx: dragLenPx,
-                    motionWaitMs: ApplyExtra(115),
+                    motionWaitMs: ApplyExtra(130),
                     stableTimeoutMs: ApplyExtra(dragLenPx > 1200 ? 320 : 250));
 
                 if (!confirmedMotion)
@@ -360,7 +351,7 @@ internal sealed class MapDragExecutor
             if (noMotionAfterDrag)
             {
                 _logger.LogWarning(
-                    "[GeminiFallback] 拖后画面无变化（12点采样未动），跳过识别并拉黑起点({SX:0},{SY:0})重选跑道",
+                    "[GeminiDrag] 拖后画面无变化（12点采样未动），跳过识别并拉黑起点({SX:0},{SY:0})重选跑道",
                     startPt.X, startPt.Y);
             }
 
@@ -443,7 +434,7 @@ internal sealed class MapDragExecutor
         {
             sw.Stop();
             _logger.LogWarning(
-                "[GeminiFallback] 拖动未生效（实测位移 {Actual:0}, ratio={Ratio:0.000}, 期望 {Exp:0}），拉黑起点({SX:0},{SY:0})重选跑道",
+                "[GeminiDrag] 拖动未生效（实测位移 {Actual:0}, ratio={Ratio:0.000}, 期望 {Exp:0}），拉黑起点({SX:0},{SY:0})重选跑道",
                 actualWorldDist, ratio, rawExpectedWorldDist, startPt.X, startPt.Y);
 
             probe?.RecordDrag(
@@ -632,24 +623,6 @@ internal sealed class MapDragExecutor
         dst[10] = srcMat.At<Vec3b>(y2, x2);
         dst[11] = srcMat.At<Vec3b>(y2, x3);
         return true;
-    }
-
-    internal static double ComputeAverageSampleLuminance(ReadOnlySpan<Vec3b> samples)
-    {
-        int count = Math.Min(samples.Length, MapSamplePointCount);
-        if (count <= 0)
-        {
-            return 255.0;
-        }
-
-        double sum = 0;
-        for (int i = 0; i < count; i++)
-        {
-            var s = samples[i];
-            sum += 0.114 * s.Item0 + 0.587 * s.Item1 + 0.299 * s.Item2;
-        }
-
-        return sum / count;
     }
 
     internal static bool IsMapSampleFlat(ReadOnlySpan<Vec3b> samples, int maxRange = 10)
