@@ -103,83 +103,66 @@
                           Value="{Binding WheelZoomMaxDelta, Mode=TwoWay}" />
         </Grid>
 
-        <!-- 延时与落地轮询设置 -->
-        <ui:TextBlock Margin="0,14,0,4" FontTypography="BodyStrong" Text="操作延时与落地轮询" />
+        <!-- 延时与拖图控制 -->
+        <ui:TextBlock Margin="0,14,0,4" FontTypography="BodyStrong" Text="延时与拖图控制" />
 
-        <Grid Style="{StaticResource ParameterRow}">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="Auto" />
-            </Grid.ColumnDefinitions>
-            <StackPanel Margin="0,0,16,0" VerticalAlignment="Center">
-                <ui:TextBlock FontTypography="Body" Text="鼠标移动的时间间隔（毫秒）" />
-                <TextBlock Style="{StaticResource ParameterDescription}" Text="拖动地图时分步移动鼠标的步进间隔（1~100 ms，默认 5 ms）。" />
-            </StackPanel>
-            <ui:NumberBox Grid.Column="1"
-                          MaxDecimalPlaces="0"
-                          Maximum="100"
-                          Minimum="1"
-                          SmallChange="1"
-                          Style="{StaticResource ParameterNumberBox}"
-                          Value="{Binding StepIntervalMilliseconds, Mode=TwoWay}" />
-        </Grid>
+        <StackPanel Margin="0,6">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <StackPanel Margin="0,0,16,0">
+                    <ui:TextBlock FontTypography="Body" Text="传送整体操作延时" />
+                    <TextBlock Style="{StaticResource ParameterDescription}" Text="统一控制点击、滚轮、滑块缩放与拖图的键鼠操作节奏（默认 1.0×；45/30 帧等低帧率环境建议调高，高帧稳定环境可调低至 0.2×）。" />
+                </StackPanel>
+                <TextBlock Grid.Column="1"
+                           FontWeight="SemiBold"
+                           TextAlignment="Right"
+                           TextWrapping="NoWrap"
+                           Text="{Binding OperationDelayTierLabel, Mode=OneWay}" />
+            </Grid>
+            <Slider Margin="0,4,0,0"
+                    HorizontalAlignment="Stretch"
+                    AutomationProperties.Name="传送整体操作延时"
+                    Minimum="0.2"
+                    Maximum="3.0"
+                    TickFrequency="0.2"
+                    SmallChange="0.2"
+                    LargeChange="0.4"
+                    IsSnapToTickEnabled="True"
+                    TickPlacement="BottomRight"
+                    Value="{Binding OperationDelayScale, Mode=TwoWay}" />
+        </StackPanel>
 
-        <Grid Style="{StaticResource ParameterRow}">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="Auto" />
-            </Grid.ColumnDefinitions>
-            <StackPanel Margin="0,0,16,0" VerticalAlignment="Center">
-                <ui:TextBlock FontTypography="Body" Text="传送操作延时（毫秒）" />
-                <TextBlock Style="{StaticResource ParameterDescription}" Text="缩放滑块拖动与拖图按下/起手稳帧基准延时（10~200 ms，默认 25 ms）。" />
-            </StackPanel>
-            <ui:NumberBox Grid.Column="1"
-                          MaxDecimalPlaces="0"
-                          Maximum="200"
-                          Minimum="10"
-                          SmallChange="5"
-                          Style="{StaticResource ParameterNumberBox}"
-                          Value="{Binding TeleportOperationDelayMilliseconds, Mode=TwoWay}" />
-        </Grid>
-
-        <Grid Style="{StaticResource ParameterRow}">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="Auto" />
-            </Grid.ColumnDefinitions>
-            <StackPanel Margin="0,0,16,0" VerticalAlignment="Center">
-                <ui:TextBlock FontTypography="Body" Text="传送落地检测轮询间隔（毫秒）" />
-                <TextBlock Style="{StaticResource ParameterDescription}" Text="触发传送并静默等待 1200 ms 后，检测是否已返回主界面的轮询间隔（100~1500 ms，默认 200 ms）。" />
-            </StackPanel>
-            <ui:NumberBox Grid.Column="1"
-                          MaxDecimalPlaces="0"
-                          Maximum="1500"
-                          Minimum="100"
-                          SmallChange="50"
-                          Style="{StaticResource ParameterNumberBox}"
-                          Value="{Binding CompletionPollIntervalMilliseconds, Mode=TwoWay}" />
-        </Grid>
-
-        <Grid Style="{StaticResource ParameterRow}">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="Auto" />
-            </Grid.ColumnDefinitions>
-            <StackPanel Margin="0,0,16,0" VerticalAlignment="Center">
-                <ui:TextBlock FontTypography="Body" Text="传送整体识别延时" />
-                <TextBlock Style="{StaticResource ParameterDescription}" Text="推荐 0；范围 0~5，低配电脑或渲染较慢时可适当调高。" />
-                <TextBlock Margin="0,2,0,0"
-                           Style="{StaticResource ParameterDescription}"
-                           Text="{Binding DelayModeDescription, Mode=OneWay}" />
-            </StackPanel>
-            <ui:NumberBox Grid.Column="1"
-                          MaxDecimalPlaces="1"
-                          Maximum="5"
-                          Minimum="0"
-                          SmallChange="0.5"
-                          Style="{StaticResource ParameterNumberBox}"
-                          Value="{Binding MapZoomDistanceForce, Mode=TwoWay}" />
-        </Grid>
+        <StackPanel Margin="0,6">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <StackPanel Margin="0,0,16,0">
+                    <ui:TextBlock FontTypography="Body" Text="传送整体识别延时" />
+                    <TextBlock Style="{StaticResource ParameterDescription}" Text="统一控制开图防吞键、面板弹出、切区输入锁与画面停稳等待（默认 1.0×；低配/低功耗设备或渲染较慢时建议调高）。" />
+                </StackPanel>
+                <TextBlock Grid.Column="1"
+                           FontWeight="SemiBold"
+                           TextAlignment="Right"
+                           TextWrapping="NoWrap"
+                           Text="{Binding RecognitionDelayTierLabel, Mode=OneWay}" />
+            </Grid>
+            <Slider Margin="0,4,0,0"
+                    HorizontalAlignment="Stretch"
+                    AutomationProperties.Name="传送整体识别延时"
+                    Minimum="0.2"
+                    Maximum="3.0"
+                    TickFrequency="0.2"
+                    SmallChange="0.2"
+                    LargeChange="0.4"
+                    IsSnapToTickEnabled="True"
+                    TickPlacement="BottomRight"
+                    Value="{Binding RecognitionDelayScale, Mode=TwoWay}" />
+        </StackPanel>
 
         <Grid Style="{StaticResource ParameterRow}">
             <Grid.ColumnDefinitions>

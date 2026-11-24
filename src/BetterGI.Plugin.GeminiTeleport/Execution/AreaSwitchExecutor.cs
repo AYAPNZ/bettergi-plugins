@@ -33,32 +33,26 @@ internal readonly record struct AreaSwitchResult(
 
 /// <summary>
 /// 大地图区域切换执行器：
-/// 全程使用 20ms 前景极速点击，开抽屉后直接按 15ms 轮询地区模板（约 160ms 命中），
-/// 未命中则回退右侧 1/3 OCR，点击地区后按切换类型和后续动作等待解锁。
+/// 操作档位控制前景点击节奏。开抽屉后按 15ms 间隔轮询地区模板，未命中时回退右侧 1/3 OCR。
+/// 识别档位控制抽屉检测与切区后的解锁门槛。
 /// </summary>
 internal sealed class AreaSwitchExecutor
 {
     public const double IndependentToTeyvatResetZoom = 2.46d;
-    public const int TeyvatDirectClickOrZoomReadyAfterClickMs = 160;
-    public const int TeyvatPostDrawerCloseSettleMs = 25;
-    public const int CrossMapDragOrZoomReadyAfterClickMs = 200;
-    public const int CrossMapDirectClickOrLocateReadyAfterClickMs = 450;
-    public const int TeyvatDragReadyAfterClickMs = 475;
 
     private readonly GameRuntime _runtime;
-    private readonly GeminiTeleportSettings _settings;
     private readonly GeminiTeleportAssets _assets;
     private readonly SwitchAreaRegionAssets _switchAssets;
     private readonly CultureInfo _cultureInfo;
     private readonly Microsoft.Extensions.Localization.IStringLocalizer _stringLocalizer;
     private readonly ILogger _logger;
     private readonly CancellationToken _ct;
-    private readonly double _extraDelayFactor;
+    private readonly GeminiDelayProfile _delays;
     private readonly Rect _captureRect;
 
     public AreaSwitchExecutor(
         GameRuntime runtime,
-        GeminiTeleportSettings settings,
+        GeminiDelayProfile delays,
         GeminiTeleportAssets assets,
         SwitchAreaRegionAssets switchAssets,
         CultureInfo cultureInfo,
@@ -67,14 +61,13 @@ internal sealed class AreaSwitchExecutor
         CancellationToken ct)
     {
         _runtime = runtime;
-        _settings = settings;
         _assets = assets;
         _switchAssets = switchAssets;
         _cultureInfo = cultureInfo;
         _stringLocalizer = stringLocalizer;
         _logger = logger;
         _ct = ct;
-        _extraDelayFactor = settings.MapZoomDistanceForce > 0 ? 1.0 + settings.MapZoomDistanceForce * 0.2 : 1.0;
+        _delays = delays;
         _captureRect = runtime.SystemInfo.ScaleMax1080PCaptureRect;
     }
 
@@ -98,17 +91,17 @@ internal sealed class AreaSwitchExecutor
             _captureRect.Height,
             openBtnX,
             openBtnY,
-            preDownMs: FastInputHelper.DefaultPreDownMs,
-            holdMs: FastInputHelper.DefaultClickHoldMs,
+            preDownMs: _delays.ClickPreDownMs,
+            holdMs: _delays.ClickHoldMs,
             _ct);
 
-        await PreciseDelayHelper.DelayAsync(_runtime, ApplyExtra(100), _ct);
+        await PreciseDelayHelper.DelayAsync(_runtime, _delays.AreaDrawerOpenInitialDelayMs, _ct);
 
         Rect? targetHitRect = null;
         int hitCapWidth = _captureRect.Width;
         int hitCapHeight = _captureRect.Height;
         long? whiteCloseSeenTick = null;
-        long pollDeadline = Environment.TickCount64 + ApplyExtra(1000);
+        long pollDeadline = Environment.TickCount64 + _delays.AreaDrawerPollTimeoutMs;
         bool usedOcr = false;
 
         while (Environment.TickCount64 < pollDeadline)
@@ -128,7 +121,7 @@ internal sealed class AreaSwitchExecutor
             if (closeBtn.IsExist())
             {
                 whiteCloseSeenTick ??= Stopwatch.GetTimestamp();
-                if (Stopwatch.GetElapsedTime(whiteCloseSeenTick.Value).TotalMilliseconds >= ApplyExtra(220))
+                if (Stopwatch.GetElapsedTime(whiteCloseSeenTick.Value).TotalMilliseconds >= _delays.AreaDrawerOcrFallbackDelayMs)
                 {
                     Rect? ocrHit = TryFindAreaByOcr(ra, areaName);
                     if (ocrHit.HasValue)
@@ -173,29 +166,29 @@ internal sealed class AreaSwitchExecutor
             hitCapHeight,
             rect.X + rect.Width / 2.0,
             rect.Y + rect.Height / 2.0,
-            preDownMs: FastInputHelper.DefaultPreDownMs,
-            holdMs: FastInputHelper.DefaultClickHoldMs,
+            preDownMs: _delays.ClickPreDownMs,
+            holdMs: _delays.ClickHoldMs,
             _ct);
         _logger.LogInformation("切换到区域：{Country}", areaName);
 
-        await PreciseDelayHelper.DelayAsync(_runtime, ApplyExtra(85), _ct);
-        await WaitMenuCloseButtonDisappearAsync(ApplyExtra(450));
+        await PreciseDelayHelper.DelayAsync(_runtime, _delays.AreaDrawerCloseInitialDelayMs, _ct);
+        await WaitMenuCloseButtonDisappearAsync(_delays.AreaDrawerCloseTimeoutMs);
 
         if (switchKind == AreaSwitchKind.TeyvatSameMap)
         {
-            await PreciseDelayHelper.DelayAsync(_runtime, ApplyExtra(TeyvatPostDrawerCloseSettleMs), _ct);
+            await PreciseDelayHelper.DelayAsync(_runtime, _delays.TeyvatPostDrawerCloseSettleMs, _ct);
         }
         else if (switchKind == AreaSwitchKind.StandaloneOrRecovery)
         {
-            await waitMapStableAsync(ApplyExtra(350));
+            await waitMapStableAsync(_delays.AreaStandaloneStableTimeoutMs);
         }
 
         var result = new AreaSwitchResult(0, clickDownTick, switchKind);
         int requiredPostClickMs = switchKind switch
         {
-            AreaSwitchKind.StandaloneOrRecovery => TeyvatDragReadyAfterClickMs,
-            AreaSwitchKind.TeyvatSameMap => TeyvatDirectClickOrZoomReadyAfterClickMs,
-            _ => CrossMapDragOrZoomReadyAfterClickMs,
+            AreaSwitchKind.StandaloneOrRecovery => _delays.TeyvatDragReadyAfterClickMs,
+            AreaSwitchKind.TeyvatSameMap => _delays.TeyvatDirectClickOrZoomReadyAfterClickMs,
+            _ => _delays.CrossMapDragOrZoomReadyAfterClickMs,
         };
         await EnsurePostSwitchReadyAsync(result, requiredPostClickMs);
 
@@ -223,23 +216,27 @@ internal sealed class AreaSwitchExecutor
         return result with { ZoomAfter = zoomAfter };
     }
 
-    public static int GetDirectClickOrLocateReadyAfterClickMs(AreaSwitchKind kind)
-        => kind == AreaSwitchKind.TeyvatSameMap
-            ? TeyvatDirectClickOrZoomReadyAfterClickMs
-            : CrossMapDirectClickOrLocateReadyAfterClickMs;
+    public Task EnsureDirectClickOrLocateReadyAsync(AreaSwitchResult? lastSwitch)
+        => lastSwitch is { } sw
+            ? EnsurePostSwitchReadyAsync(sw, _delays.GetDirectClickOrLocateReadyAfterClickMs(sw.Kind))
+            : Task.CompletedTask;
 
-    public async Task EnsurePostSwitchReadyAsync(AreaSwitchResult? lastSwitch, int requiredPostClickMs)
+    public Task EnsureDragReadyAsync(AreaSwitchResult? lastSwitch)
+        => lastSwitch is { } sw
+            ? EnsurePostSwitchReadyAsync(sw, _delays.GetDragReadyAfterClickMs(sw.Kind))
+            : Task.CompletedTask;
+
+    public async Task EnsurePostSwitchReadyAsync(AreaSwitchResult? lastSwitch, int targetPostClickMs)
     {
         if (lastSwitch is not { ClickDownTick: > 0 } sw)
         {
             return;
         }
 
-        int targetMs = ApplyExtra(requiredPostClickMs);
         double elapsedMs = Stopwatch.GetElapsedTime(sw.ClickDownTick).TotalMilliseconds;
-        if (elapsedMs < targetMs)
+        if (elapsedMs < targetPostClickMs)
         {
-            await PreciseDelayHelper.DelayAsync(_runtime, (int)Math.Ceiling(targetMs - elapsedMs), _ct);
+            await PreciseDelayHelper.DelayAsync(_runtime, (int)Math.Ceiling(targetPostClickMs - elapsedMs), _ct);
         }
     }
 
@@ -303,6 +300,4 @@ internal sealed class AreaSwitchExecutor
             await PreciseDelayHelper.DelayAsync(_runtime, 15, _ct);
         }
     }
-
-    private int ApplyExtra(int baseMs) => PreciseDelayHelper.ApplyExtraDelay(baseMs, _extraDelayFactor);
 }

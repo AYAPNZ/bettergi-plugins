@@ -1,5 +1,5 @@
-using System;
 using System.ComponentModel;
+using System.Globalization;
 using BetterGenshinImpact.Core.Plugins;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -23,13 +23,10 @@ public sealed partial class GeminiTeleportSettingsViewModel : ObservableObject
     private double _minZoomLevel;
 
     [ObservableProperty]
-    private int _stepIntervalMilliseconds;
+    private double _operationDelayScale;
 
     [ObservableProperty]
-    private int _teleportOperationDelayMilliseconds;
-
-    [ObservableProperty]
-    private double _mapZoomDistanceForce;
+    private double _recognitionDelayScale;
 
     [ObservableProperty]
     private bool _enableWheelZoom;
@@ -41,9 +38,6 @@ public sealed partial class GeminiTeleportSettingsViewModel : ObservableObject
     private bool _allowDragOutsideWindow;
 
     [ObservableProperty]
-    private int _completionPollIntervalMilliseconds;
-
-    [ObservableProperty]
     private bool _debugProbeMode;
 
     public GeminiTeleportSettingsViewModel(IPluginContext plugin)
@@ -52,23 +46,29 @@ public sealed partial class GeminiTeleportSettingsViewModel : ObservableObject
         Apply(plugin.Settings.Load<GeminiTeleportSettings>());
     }
 
-    /// <summary>实时展示当前延时模式与倍率说明。</summary>
-    public string DelayModeDescription
+    public string OperationDelayTierLabel => FormatDelayTierLabel(OperationDelayScale, "稳健 / 45帧", "低帧 / 30帧");
+
+    public string RecognitionDelayTierLabel => FormatDelayTierLabel(RecognitionDelayScale, "稳健", "低配 / 低帧");
+
+    private static string FormatDelayTierLabel(double scale, string stableLabel, string slowLabel)
     {
-        get
+        double value = GeminiTeleportSettings.NormalizeDelayScale(scale);
+        string tier = value switch
         {
-            double v = double.IsFinite(MapZoomDistanceForce) ? Math.Clamp(MapZoomDistanceForce, 0d, 5d) : 0d;
-            return v <= 0
-                ? "当前模式：无额外延时（倍率 1.00×）"
-                : $"当前模式：附加整体识别延时（倍率 {1.0 + v * 0.2:0.00}×）";
-        }
+            <= 0.25d => "极限极速",
+            <= 0.85d => "偏快",
+            <= 1.05d => "默认均衡",
+            <= 1.65d => stableLabel,
+            <= 2.25d => slowLabel,
+            _ => "超保守兜底",
+        };
+        return $"{value.ToString("0.0", CultureInfo.InvariantCulture)}× · {tier}";
     }
 
     [RelayCommand]
     private void ResetToDefaults()
     {
         var defaults = new GeminiTeleportSettings();
-        _costWeightsSnapshot = defaults;
         Apply(defaults);
         Save();
     }
@@ -76,14 +76,18 @@ public sealed partial class GeminiTeleportSettingsViewModel : ObservableObject
     protected override void OnPropertyChanged(PropertyChangedEventArgs e)
     {
         base.OnPropertyChanged(e);
-        if (e.PropertyName == nameof(DelayModeDescription))
+        if (e.PropertyName is nameof(OperationDelayTierLabel) or nameof(RecognitionDelayTierLabel))
         {
             return;
         }
 
-        if (e.PropertyName == nameof(MapZoomDistanceForce))
+        if (e.PropertyName == nameof(OperationDelayScale))
         {
-            OnPropertyChanged(nameof(DelayModeDescription));
+            OnPropertyChanged(nameof(OperationDelayTierLabel));
+        }
+        else if (e.PropertyName == nameof(RecognitionDelayScale))
+        {
+            OnPropertyChanged(nameof(RecognitionDelayTierLabel));
         }
 
         if (!_loading)
@@ -101,21 +105,17 @@ public sealed partial class GeminiTeleportSettingsViewModel : ObservableObject
         {
             MaxZoomLevel = settings.MaxZoomLevel;
             MinZoomLevel = settings.MinZoomLevel;
-            StepIntervalMilliseconds = settings.StepIntervalMilliseconds;
-            TeleportOperationDelayMilliseconds = settings.TeleportOperationDelayMilliseconds;
-            MapZoomDistanceForce = settings.MapZoomDistanceForce;
+            OperationDelayScale = settings.OperationDelayScale;
+            RecognitionDelayScale = settings.RecognitionDelayScale;
             EnableWheelZoom = settings.EnableWheelZoom;
             WheelZoomMaxDelta = settings.WheelZoomMaxDelta;
             AllowDragOutsideWindow = settings.AllowDragOutsideWindow;
-            CompletionPollIntervalMilliseconds = settings.CompletionPollIntervalMilliseconds;
             DebugProbeMode = settings.DebugProbeMode;
         }
         finally
         {
             _loading = false;
         }
-
-        OnPropertyChanged(nameof(DelayModeDescription));
     }
 
     private void Save()
@@ -124,13 +124,12 @@ public sealed partial class GeminiTeleportSettingsViewModel : ObservableObject
         {
             MaxZoomLevel = MaxZoomLevel,
             MinZoomLevel = MinZoomLevel,
-            StepIntervalMilliseconds = StepIntervalMilliseconds,
-            TeleportOperationDelayMilliseconds = TeleportOperationDelayMilliseconds,
-            MapZoomDistanceForce = MapZoomDistanceForce,
+            OperationDelayScale = OperationDelayScale,
+            RecognitionDelayScale = RecognitionDelayScale,
+            DelaySettingsVersion = GeminiTeleportSettings.CurrentDelaySettingsVersion,
             EnableWheelZoom = EnableWheelZoom,
             WheelZoomMaxDelta = WheelZoomMaxDelta,
             AllowDragOutsideWindow = AllowDragOutsideWindow,
-            CompletionPollIntervalMilliseconds = CompletionPollIntervalMilliseconds,
             DebugProbeMode = DebugProbeMode,
             CostModelVersion = _costWeightsSnapshot.CostModelVersion,
             CostSwitchAreaMs = _costWeightsSnapshot.CostSwitchAreaMs,

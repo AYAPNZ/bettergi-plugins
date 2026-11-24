@@ -28,9 +28,9 @@ namespace BetterGI.Plugin.GeminiTeleport;
 
 /// <summary>
 /// 传送点点击、按 F 触发传送确认及两阶段落地等待执行器：
-/// - 全路径 20ms 前景极速点击；
-/// - 基于中心亮度突变（|Δlum| ≥ 20）即时确认已触发传送（消除虚幻白边重按 F）；
-/// - 水下/地下跨层点击自动宽限至 1150ms；「添加标记」白底关闭按钮严禁误入二次选点，失手时原位居中补点；
+/// - 操作档位控制前景点击节奏；
+/// - 识别档位控制面板与渐变检测时机，按 F 后从同一时刻计算首次识别和补按门槛；
+/// - 水下/地下跨层点击自动采用延长的面板超时；「添加标记」白底关闭按钮严禁误入二次选点，失手时原位居中补点；
 /// - 触发传送后前 1200ms 零截图静默等待，随后按配置间隔（默认 200ms）轻量轮询主界面。
 /// </summary>
 internal sealed class TeleportConfirmExecutor
@@ -51,22 +51,19 @@ internal sealed class TeleportConfirmExecutor
         public required Rect ClickRect { get; init; }
     }
 
-    private const int OptionListPopupDelayMs = 250;
-
     private readonly GameRuntime _runtime;
     private readonly AllConfig _config;
-    private readonly GeminiTeleportSettings _settings;
     private readonly GeminiTeleportAssets _assets;
     private readonly BlessingOfTheWelkinMoonTask _welkinTask;
     private readonly ILogger _logger;
     private readonly CancellationToken _ct;
-    private readonly double _extraDelayFactor;
+    private readonly GeminiDelayProfile _delays;
     private readonly Rect _captureRect;
 
     public TeleportConfirmExecutor(
         GameRuntime runtime,
         AllConfig config,
-        GeminiTeleportSettings settings,
+        GeminiDelayProfile delays,
         GeminiTeleportAssets assets,
         BlessingOfTheWelkinMoonTask welkinTask,
         ILogger logger,
@@ -74,12 +71,11 @@ internal sealed class TeleportConfirmExecutor
     {
         _runtime = runtime;
         _config = config;
-        _settings = settings;
         _assets = assets;
         _welkinTask = welkinTask;
         _logger = logger;
         _ct = ct;
-        _extraDelayFactor = settings.MapZoomDistanceForce > 0 ? 1.0 + settings.MapZoomDistanceForce * 0.2 : 1.0;
+        _delays = delays;
         _captureRect = runtime.SystemInfo.ScaleMax1080PCaptureRect;
     }
 
@@ -193,14 +189,14 @@ internal sealed class TeleportConfirmExecutor
                 _captureRect.Height,
                 clickX,
                 clickY,
-                preDownMs: FastInputHelper.DefaultPreDownMs,
-                holdMs: FastInputHelper.DefaultClickHoldMs,
+                preDownMs: _delays.ClickPreDownMs,
+                holdMs: _delays.ClickHoldMs,
                 _ct);
 
             var status = await FastConfirmByFKeyAsync();
             if (status == FastConfirmStatus.OptionListDetected)
             {
-                await PreciseDelayHelper.DelayAsync(_runtime, ApplyExtra(OptionListPopupDelayMs), _ct);
+                await PreciseDelayHelper.DelayAsync(_runtime, _delays.OptionListPopupDelayMs, _ct);
                 using var raOpt = _runtime.CaptureToRectArea();
                 await ClickTpPointFromUiAsync(raOpt, targetTp, probe);
             }
@@ -227,7 +223,7 @@ internal sealed class TeleportConfirmExecutor
 
                 if (hasOptionList)
                 {
-                    await PreciseDelayHelper.DelayAsync(_runtime, ApplyExtra(OptionListPopupDelayMs), _ct);
+                    await PreciseDelayHelper.DelayAsync(_runtime, _delays.OptionListPopupDelayMs, _ct);
                     using var raOptCheck = _runtime.CaptureToRectArea();
                     await ClickTpPointFromUiAsync(raOptCheck, targetTp, probe);
                 }
@@ -236,8 +232,7 @@ internal sealed class TeleportConfirmExecutor
                 {
                     if (hasWhiteClose)
                     {
-                        _runtime.Input.Foreground.Keyboard.KeyPress(User32.VK.VK_ESCAPE);
-                        await PreciseDelayHelper.DelayAsync(_runtime, ApplyExtra(160), _ct);
+                        await DismissWhitePanelIfOpenAsync(knownWhiteCloseOpen: true);
                     }
 
                     double clickX1080 = clickX * 1920.0 / Math.Max(1, _captureRect.Width);
@@ -255,8 +250,8 @@ internal sealed class TeleportConfirmExecutor
                             _captureRect.Height,
                             clickX,
                             fallbackY,
-                            preDownMs: FastInputHelper.DefaultPreDownMs,
-                            holdMs: FastInputHelper.DefaultClickHoldMs,
+                            preDownMs: _delays.ClickPreDownMs,
+                            holdMs: _delays.ClickHoldMs,
                             _ct);
 
                         var fallbackStatus = await FastConfirmByFKeyAsync();
@@ -266,7 +261,7 @@ internal sealed class TeleportConfirmExecutor
                         }
                         else if (fallbackStatus == FastConfirmStatus.OptionListDetected)
                         {
-                            await PreciseDelayHelper.DelayAsync(_runtime, ApplyExtra(OptionListPopupDelayMs), _ct);
+                            await PreciseDelayHelper.DelayAsync(_runtime, _delays.OptionListPopupDelayMs, _ct);
                             using var raOpt2 = _runtime.CaptureToRectArea();
                             await ClickTpPointFromUiAsync(raOpt2, targetTp, probe);
                             confirmed = true;
@@ -295,7 +290,7 @@ internal sealed class TeleportConfirmExecutor
 
                             if (hasOptionList2)
                             {
-                                await PreciseDelayHelper.DelayAsync(_runtime, ApplyExtra(OptionListPopupDelayMs), _ct);
+                                await PreciseDelayHelper.DelayAsync(_runtime, _delays.OptionListPopupDelayMs, _ct);
                                 using var raOptFallback2 = _runtime.CaptureToRectArea();
                                 await ClickTpPointFromUiAsync(raOptFallback2, targetTp, probe);
                                 confirmed = true;
@@ -303,8 +298,7 @@ internal sealed class TeleportConfirmExecutor
 
                             if (!confirmed && fallbackWhiteClose)
                             {
-                                _runtime.Input.Foreground.Keyboard.KeyPress(User32.VK.VK_ESCAPE);
-                                await PreciseDelayHelper.DelayAsync(_runtime, ApplyExtra(160), _ct);
+                                await DismissWhitePanelIfOpenAsync(knownWhiteCloseOpen: true);
                             }
                         }
                     }
@@ -328,14 +322,14 @@ internal sealed class TeleportConfirmExecutor
                                 _captureRect.Height,
                                 rx,
                                 ry,
-                                preDownMs: FastInputHelper.DefaultPreDownMs,
-                                holdMs: FastInputHelper.DefaultClickHoldMs,
+                                preDownMs: _delays.ClickPreDownMs,
+                                holdMs: _delays.ClickHoldMs,
                                 _ct);
 
                             var recStatus = await FastConfirmByFKeyAsync();
                             if (recStatus == FastConfirmStatus.OptionListDetected)
                             {
-                                await PreciseDelayHelper.DelayAsync(_runtime, ApplyExtra(OptionListPopupDelayMs), _ct);
+                                await PreciseDelayHelper.DelayAsync(_runtime, _delays.OptionListPopupDelayMs, _ct);
                                 using var raOpt3 = _runtime.CaptureToRectArea();
                                 await ClickTpPointFromUiAsync(raOpt3, targetTp, probe);
                             }
@@ -359,7 +353,7 @@ internal sealed class TeleportConfirmExecutor
 
                                 if (needOptionListDelay)
                                 {
-                                    await PreciseDelayHelper.DelayAsync(_runtime, ApplyExtra(OptionListPopupDelayMs), _ct);
+                                    await PreciseDelayHelper.DelayAsync(_runtime, _delays.OptionListPopupDelayMs, _ct);
                                     using var raOptFallback3 = _runtime.CaptureToRectArea();
                                     await ClickTpPointFromUiAsync(raOptFallback3, targetTp, probe);
                                 }
@@ -382,19 +376,55 @@ internal sealed class TeleportConfirmExecutor
         }
     }
 
-    private async Task DismissWhitePanelIfOpenAsync()
+    private async Task DismissWhitePanelIfOpenAsync(bool knownWhiteCloseOpen = false)
     {
-        bool needEsc;
         using (var ra = _runtime.CaptureToRectArea())
-        using (var whiteClose = ra.Find(_assets.MapCloseButtonWhiteRo))
         {
-            needEsc = whiteClose.IsExist();
+            using var scaleBtn = ra.Find(_assets.MapScaleButtonRo);
+            if (!scaleBtn.IsExist())
+            {
+                return;
+            }
+
+            using var whiteClose = ra.Find(_assets.MapCloseButtonWhiteRo);
+            using var mapClose = ra.Find(RecognitionAssets.Get("QuickTeleport", "MapCloseButton", ra));
+            if (!whiteClose.IsExist() && (!knownWhiteCloseOpen || mapClose.IsExist()))
+            {
+                return;
+            }
         }
 
-        if (needEsc)
+        _runtime.Input.Foreground.Keyboard.KeyPress(User32.VK.VK_ESCAPE);
+        await WaitForMapOverlayDismissalAsync(
+            Math.Min(120, _delays.WhitePanelDismissDelayMs),
+            Math.Max(_delays.WhitePanelDismissDelayMs + 160, 420));
+    }
+
+    internal async Task WaitForMapOverlayDismissalAsync(int initialWaitMs, int timeoutMs, bool checkTeleportButton = false)
+    {
+        var sw = Stopwatch.StartNew();
+        await PreciseDelayHelper.DelayAsync(_runtime, initialWaitMs, _ct);
+        while (sw.ElapsedMilliseconds < timeoutMs)
         {
-            _runtime.Input.Foreground.Keyboard.KeyPress(User32.VK.VK_ESCAPE);
-            await PreciseDelayHelper.DelayAsync(_runtime, ApplyExtra(160), _ct);
+            using (var ra = _runtime.CaptureToRectArea())
+            {
+                using var scaleBtn = ra.Find(_assets.MapScaleButtonRo);
+                if (!scaleBtn.IsExist())
+                {
+                    return;
+                }
+
+                using var whiteClose = ra.Find(_assets.MapCloseButtonWhiteRo);
+                using var mapClose = ra.Find(RecognitionAssets.Get("QuickTeleport", "MapCloseButton", ra));
+                using var tpBtn = checkTeleportButton ? ra.Find(_assets.TeleportButtonRo) : null;
+                if (!whiteClose.IsExist() && mapClose.IsExist() && tpBtn?.IsExist() != true
+                    && sw.ElapsedMilliseconds >= _delays.WhitePanelDismissDelayMs)
+                {
+                    return;
+                }
+            }
+
+            await PreciseDelayHelper.DelayAsync(_runtime, 15, _ct);
         }
     }
 
@@ -417,7 +447,7 @@ internal sealed class TeleportConfirmExecutor
             if (tpBtn.IsExist())
             {
                 PressConfirmKey();
-                await WaitLoadingOrMapExitWithRepressAsync(baseLum, ApplyExtra(1800), maxRepress: 4, stopWhenButtonDisappears: true);
+                await WaitLoadingOrMapExitWithRepressAsync(baseLum, _delays.UiConfirmRepressTimeoutMs, maxRepress: 4, stopWhenButtonDisappears: true);
                 return;
             }
         }
@@ -454,7 +484,7 @@ internal sealed class TeleportConfirmExecutor
                     }
                     else
                     {
-                        await PreciseDelayHelper.DelayAsync(_runtime, ApplyExtra(60), _ct);
+                        await PreciseDelayHelper.DelayAsync(_runtime, _delays.OptionListRetryDelayMs, _ct);
                         ownedCapture = _runtime.CaptureToRectArea();
                         curRegion = ownedCapture;
                         directBaseLum = TeleportLoadingDetector.ComputeCenterLuminance(curRegion.SrcMat, _runtime.SystemInfo.ScaleTo1080PRatio);
@@ -495,7 +525,7 @@ internal sealed class TeleportConfirmExecutor
         if (directTeleportConfirmed)
         {
             PressConfirmKey();
-            await WaitLoadingOrMapExitWithRepressAsync(directBaseLum, ApplyExtra(1800), maxRepress: 4, stopWhenButtonDisappears: true);
+            await WaitLoadingOrMapExitWithRepressAsync(directBaseLum, _delays.UiConfirmRepressTimeoutMs, maxRepress: 4, stopWhenButtonDisappears: true);
             return;
         }
 
@@ -508,7 +538,7 @@ internal sealed class TeleportConfirmExecutor
         double confirmBaseLum = directBaseLum;
         long lastClickAt = Environment.TickCount64;
         int reclickCount = 0;
-        long appearDeadline = lastClickAt + ApplyExtra(1000);
+        long appearDeadline = lastClickAt + _delays.OptionListAppearTimeoutMs;
         while (Environment.TickCount64 < appearDeadline)
         {
             _ct.ThrowIfCancellationRequested();
@@ -523,7 +553,7 @@ internal sealed class TeleportConfirmExecutor
                     break;
                 }
 
-                if (reclickCount < 2 && Environment.TickCount64 - lastClickAt >= ApplyExtra(240))
+                if (reclickCount < 2 && Environment.TickCount64 - lastClickAt >= _delays.OptionListReclickGapMs)
                 {
                     using var mc = ra.Find(RecognitionAssets.Get("QuickTeleport", "MapCloseButton", ra));
                     if (mc.IsEmpty())
@@ -547,8 +577,8 @@ internal sealed class TeleportConfirmExecutor
                     _captureRect.Height,
                     rc.X + rc.Width / 2.0,
                     rc.Y + rc.Height / 2.0,
-                    preDownMs: 15,
-                    holdMs: FastInputHelper.DefaultClickHoldMs,
+                    preDownMs: _delays.OptionListReclickPreDownMs,
+                    holdMs: _delays.ClickHoldMs,
                     _ct);
                 lastClickAt = Environment.TickCount64;
             }
@@ -562,15 +592,15 @@ internal sealed class TeleportConfirmExecutor
         }
 
         PressConfirmKey();
-        await WaitLoadingOrMapExitWithRepressAsync(confirmBaseLum, ApplyExtra(1800), maxRepress: 4, stopWhenButtonDisappears: true);
+        await WaitLoadingOrMapExitWithRepressAsync(confirmBaseLum, _delays.UiConfirmRepressTimeoutMs, maxRepress: 4, stopWhenButtonDisappears: true);
     }
 
     private async Task<FastConfirmStatus> FastConfirmByFKeyAsync()
     {
-        int basePopupTimeoutMs = ApplyExtra(500);
-        int extendedPopupTimeoutMs = ApplyExtra(1150);
-        int loadingTimeoutMs = ApplyExtra(4500);
-        int nonTpDetectDelayMs = ApplyExtra(180);
+        int basePopupTimeoutMs = _delays.BasePopupTimeoutMs;
+        int extendedPopupTimeoutMs = _delays.ExtendedPopupTimeoutMs;
+        int loadingTimeoutMs = _delays.LoadingConfirmTimeoutMs;
+        int nonTpDetectDelayMs = _delays.NonTpDetectDelayMs;
 
         long startTick = Stopwatch.GetTimestamp();
         long popupDeadline = Environment.TickCount64 + basePopupTimeoutMs;
@@ -660,11 +690,12 @@ internal sealed class TeleportConfirmExecutor
         int maxRepress,
         bool stopWhenButtonDisappears)
     {
-        // 实机基准测试显示按 F 后约 55ms 即开始白/黑渐变，给 45ms 后即可用中心亮度变化(|Δlum| ≥ 20)零误判确认进图
-        await PreciseDelayHelper.DelayAsync(_runtime, ApplyExtra(45), _ct);
-
-        long loadingDeadline = Environment.TickCount64 + timeoutMs;
+        // 首次检测等待计入按键后的补按间隔与加载超时。
         long lastPressAt = Environment.TickCount64;
+        long loadingDeadline = lastPressAt + timeoutMs;
+        await PreciseDelayHelper.DelayAsync(_runtime, _delays.FadeFirstDelayMs, _ct);
+
+        int repressGapMs = _delays.RepressGapMs;
         int repressCount = 0;
 
         while (Environment.TickCount64 < loadingDeadline)
@@ -688,7 +719,6 @@ internal sealed class TeleportConfirmExecutor
                 }
 
                 long now = Environment.TickCount64;
-                int repressGapMs = ApplyExtra(180);
                 if (found.IsExist()
                     && lumDelta < 12.0
                     && repressCount < maxRepress
@@ -759,12 +789,12 @@ internal sealed class TeleportConfirmExecutor
         }
         else
         {
-            // 两阶段低 CPU 等待：触发传送后前 1200ms 零截图静默等待，随后按配置间隔轻量轮询主界面
+            // 两阶段低 CPU 等待：触发传送后前 1200ms 零截图静默等待，随后每 200ms 轻量轮询主界面
             await _runtime.Delay(1200, _ct);
         }
 
-        int pollMs = _settings.CompletionPollIntervalMilliseconds;
-        int maxAttempts = Math.Max(20, 60_000 / Math.Max(100, pollMs));
+        const int pollMs = GeminiTeleportSettings.DefaultCompletionPollIntervalMilliseconds;
+        const int maxAttempts = 60_000 / pollMs;
         var waitSw = Stopwatch.StartNew();
 
         for (int i = 0; i < maxAttempts; i++)
@@ -950,8 +980,8 @@ internal sealed class TeleportConfirmExecutor
         await FastInputHelper.FastClickRegionAsync(
             _runtime,
             clickRa,
-            preDownMs: ApplyExtra(35),
-            holdMs: FastInputHelper.DefaultClickHoldMs,
+            preDownMs: _delays.OptionListClickPreDownMs,
+            holdMs: _delays.ClickHoldMs,
             _ct);
         return chosen;
     }
@@ -1152,6 +1182,4 @@ internal sealed class TeleportConfirmExecutor
 
         return best;
     }
-
-    private int ApplyExtra(int baseMs) => PreciseDelayHelper.ApplyExtraDelay(baseMs, _extraDelayFactor);
 }

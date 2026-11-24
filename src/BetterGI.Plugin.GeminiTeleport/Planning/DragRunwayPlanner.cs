@@ -27,8 +27,6 @@ internal static class DragRunwayPlanner
     private const double OuterEdgeSafeMinInset1080 = 4.0;
     private const double OuterEdgeSafeMaxInset1080 = 10.0;
     private const double OuterEdgeAnchorInset1080 = 6.0;
-    private const double BottomRightDangerMinX1080 = 1515.0 - 22.0;
-    private const double BottomRightDangerMinY1080 = 929.0 - 22.0;
 
     /// <summary>缩放条所在左侧区域，常规拖动起点需避让。</summary>
     private static readonly TeleportClickSafeZone.DangerRect ZoomSliderRect1080 = new(0, 430, 110, 260);
@@ -130,13 +128,14 @@ internal static class DragRunwayPlanner
             }
         }
 
+        // 四边都提供内缩 6 px 的贴边候选，统一避让传送点图标和失败起点。
         const double edge = OuterEdgeAnchorInset1080;
         const double right = TeleportClickSafeZone.ScreenWidth1080 - edge;
         const double bottom = TeleportClickSafeZone.ScreenHeight1080 - edge;
         ReadOnlySpan<double> leftYs = [edge, 120, 220, 340, 460, 540, 640, 760, 880, 960, 1015, bottom];
         ReadOnlySpan<double> topXs = [edge, 150, 260, 420, 540, 680, 820, 960, 1120, 1300, 1500, 1680, 1840, right];
-        ReadOnlySpan<double> rightYs = [edge, 120, 220, 340, 460, 540, 640, 760, 880, 895];
-        ReadOnlySpan<double> bottomXs = [edge, 150, 260, 420, 620, 800, 960, 1120, 1300, 1480];
+        ReadOnlySpan<double> rightYs = [edge, 120, 220, 340, 460, 540, 640, 760, 880, 960, 1015, bottom];
+        ReadOnlySpan<double> bottomXs = [edge, 150, 260, 420, 620, 800, 960, 1120, 1300, 1500, 1680, 1840, right];
         foreach (double y in leftYs)
         {
             candidates.Add(new Point2d(edge, y));
@@ -333,11 +332,6 @@ internal static class DragRunwayPlanner
     {
         if (x < OuterEdgeSafeMinInset1080 || x > TeleportClickSafeZone.ScreenWidth1080 - OuterEdgeSafeMinInset1080
             || y < OuterEdgeSafeMinInset1080 || y > TeleportClickSafeZone.ScreenHeight1080 - OuterEdgeSafeMinInset1080)
-        {
-            return false;
-        }
-
-        if (x >= BottomRightDangerMinX1080 && y >= BottomRightDangerMinY1080)
         {
             return false;
         }

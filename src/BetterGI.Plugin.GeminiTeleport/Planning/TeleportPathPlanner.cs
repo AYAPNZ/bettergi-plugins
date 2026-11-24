@@ -26,8 +26,7 @@ internal sealed record CostModelParams(
     bool EnableWheelZoom,
     double WheelZoomMaxDelta,
     double WheelZoomPerNotch,
-    int StepIntervalMs,
-    double ExtraDelayFactor,
+    GeminiDelayProfile DelayProfile,
     double DragEfficiencyRatio,
     double CostSecondarySelectMs = GeminiTeleportSettings.DefaultCostSecondarySelectMs);
 
@@ -68,7 +67,7 @@ internal sealed record PlannedRoute(
     IReadOnlyList<PlanCandidate> Candidates);
 
 /// <summary>
-/// 基于耗时代价模型的最短操作路径规划器（纯函数，耗时 &lt; 0.1ms）。
+/// 基于耗时代价模型的最短操作路径规划器，分别计入操作与识别档位相对于默认值的毫秒增量。
 /// 枚举原地直点 / 仅缩放 / 保持缩放直拖 / 先缩小再拖(含单次不回放) / 切区跳板 5 类方案，
 /// 选中期望耗时严格最小的操作路径（末段无二次缩放的拖动兼得 Rect，不再重复计入额外定位代价）。
 /// </summary>
@@ -77,6 +76,14 @@ internal static class TeleportPathPlanner
     public static PlannedRoute PlanBestRoute(PlanInput input)
     {
         var candidates = new List<PlanCandidate>(16);
+        var cp = input.CostParams;
+        var d = cp.DelayProfile;
+        var def = GeminiDelayProfile.Default;
+        double switchCost = Math.Max(50.0, cp.CostSwitchAreaMs
+            + (d.TeyvatDragReadyAfterClickMs - def.TeyvatDragReadyAfterClickMs)
+            + (d.AreaDrawerOpenInitialDelayMs - def.AreaDrawerOpenInitialDelayMs)
+            + (d.AreaDrawerCloseInitialDelayMs - def.AreaDrawerCloseInitialDelayMs)
+            + 2.0 * ((d.ClickPreDownMs + d.ClickHoldMs) - (def.ClickPreDownMs + def.ClickHoldMs)));
 
         // 跨独立地图：必须切目标独立地图
         if (!string.Equals(input.TargetMapName, MapTypes.Teyvat.ToString(), StringComparison.Ordinal)
@@ -85,7 +92,7 @@ internal static class TeleportPathPlanner
             string areaDesc = MapTypesExtensions.ParseFromName(input.TargetMapName).GetDescription();
             var crossMap = new PlanCandidate(
                 RouteStrategyKind.SwitchAreaThenPlan,
-                input.CostParams.CostSwitchAreaMs * input.CostParams.ExtraDelayFactor + 500,
+                switchCost + 500,
                 DragSegments: 1,
                 ZoomCount: 0,
                 SwitchAreaName: areaDesc,
@@ -111,7 +118,9 @@ internal static class TeleportPathPlanner
         bool canCompeteSecondary = input.CanUseSecondarySelect
                                    && input.SecondarySelectMaxZoom > input.ClickMaxZoom + input.PrecisionThreshold;
         double secondaryExtraMs = canCompeteSecondary
-            ? input.CostParams.CostSecondarySelectMs * input.CostParams.ExtraDelayFactor
+            ? Math.Max(50.0, cp.CostSecondarySelectMs
+                + (d.OptionListPopupDelayMs - def.OptionListPopupDelayMs)
+                + ((d.OptionListClickPreDownMs + d.ClickHoldMs) - (def.OptionListClickPreDownMs + def.ClickHoldMs)))
             : 0;
 
         if (canCompeteSecondary)
@@ -134,7 +143,6 @@ internal static class TeleportPathPlanner
         {
             PlanCandidate? bestSingleSwitch = null;
             PlanCandidate? bestSecondarySwitch = null;
-            double switchCost = input.CostParams.CostSwitchAreaMs * input.CostParams.ExtraDelayFactor;
             double postSwitchZoom = string.Equals(input.CurrentMapName, MapTypes.Teyvat.ToString(), StringComparison.Ordinal)
                 ? input.CurrentZoom
                 : AreaSwitchExecutor.IndependentToTeyvatResetZoom;
@@ -234,6 +242,7 @@ internal static class TeleportPathPlanner
         List<PlanCandidate> sink)
     {
         var cp = input.CostParams;
+        var d = cp.DelayProfile;
         double locateCost = cp.CostLocalLocateMs;
         string prefixDesc = switchPrefixArea is null ? string.Empty : $"切区[{switchPrefixArea}]→";
         string secSuffix = useSecondarySelect ? "[二次选点]" : string.Empty;
@@ -245,7 +254,7 @@ internal static class TeleportPathPlanner
             && string.Equals(input.TargetMapName, MapTypes.Teyvat.ToString(), StringComparison.Ordinal);
         double teyvatSwitchDragLockWindowMs = isTeyvatSameMapSwitch
             ? Math.Min(
-                (AreaSwitchExecutor.TeyvatDragReadyAfterClickMs - AreaSwitchExecutor.TeyvatDirectClickOrZoomReadyAfterClickMs) * cp.ExtraDelayFactor,
+                Math.Max(0, d.TeyvatDragReadyAfterClickMs - d.TeyvatDirectClickOrZoomReadyAfterClickMs),
                 switchPrefixMs * 0.55)
             : 0;
         double switchBeforeDirectClickMs = switchPrefixMs - teyvatSwitchDragLockWindowMs;
@@ -456,9 +465,15 @@ internal static class TeleportPathPlanner
             return (0, 0);
         }
 
+        var d = cp.DelayProfile;
+        var def = GeminiDelayProfile.Default;
+        double dragFixedDelta = 2.0 * (d.DragPreHoldMs - def.DragPreHoldMs)
+            + (d.DragStep0HoldMs - def.DragStep0HoldMs)
+            + (d.DragMinBrakeHoldMs - def.DragMinBrakeHoldMs);
+        double dragFixedMs = Math.Max(40.0, cp.CostDragFixedMs + dragFixedDelta);
         double slopeScale = cp.CostDragMsPer100Px / GeminiTeleportSettings.DefaultCostDragMsPer100Px;
-        double msPer100Px = (2.5 * cp.StepIntervalMs + 5.0) * slopeScale;
-        double perSegMs = (cp.CostDragFixedMs + (avgSegPx / 100.0) * msPer100Px) * cp.ExtraDelayFactor;
+        double msPer100Px = (2.5 * d.DragStepIntervalMs + 5.0) * slopeScale;
+        double perSegMs = dragFixedMs + (avgSegPx / 100.0) * msPer100Px;
         return (segments * perSegMs, segments);
     }
 
@@ -470,15 +485,23 @@ internal static class TeleportPathPlanner
             return 0;
         }
 
+        var d = cp.DelayProfile;
+        var def = GeminiDelayProfile.Default;
         if (cp.EnableWheelZoom && delta <= cp.WheelZoomMaxDelta)
         {
-            int notches = Math.Max(1, (int)Math.Round(delta / Math.Max(0.04, cp.WheelZoomPerNotch)));
+            int notches = Math.Max(1, (int)Math.Round(delta / Math.Max(0.02, cp.WheelZoomPerNotch)));
             if (notches <= MapZoomExecutor.MaxWheelNotchesSingleShot)
             {
-                return (cp.CostZoomWheelBaseMs + notches * 11.0) * cp.ExtraDelayFactor;
+                double wheelBaseMs = Math.Max(20.0, cp.CostZoomWheelBaseMs
+                    + (d.WheelPreScrollDelayMs - def.WheelPreScrollDelayMs)
+                    + (d.WheelSettleMs - def.WheelSettleMs));
+                return wheelBaseMs + notches * (d.WheelNotchIntervalMs + 1.0);
             }
         }
 
-        return cp.CostZoomSliderBaseMs * cp.ExtraDelayFactor;
+        return Math.Max(30.0, cp.CostZoomSliderBaseMs
+            + 4.0 * (d.OperationStepDelayMs - def.OperationStepDelayMs)
+            + (d.SliderPostMoveSettleMs - def.SliderPostMoveSettleMs)
+            + 0.5 * (d.SliderZoomStableTimeoutLongMs - def.SliderZoomStableTimeoutLongMs));
     }
 }

@@ -152,7 +152,9 @@ internal static class BigMapRegionMatcher
                 scaleTo2048: BigMapTeyvat256Layer.BigMap256ScaleTo2048,
                 scene: teyvat,
                 expectedCenterGenshin: genshinCenter,
-                maxCenterDistGenshin: effectiveRadius * 1.25))
+                maxCenterDistGenshin: effectiveRadius * 1.25,
+                minAspectRatio: 0.80,
+                maxAspectRatio: 1.25))
         {
             return default;
         }
@@ -478,12 +480,64 @@ internal static class BigMapRegionMatcher
         return true;
     }
 
+    internal static bool IsBigMapRectPlausible(
+        Rect rect,
+        bool isTeyvat,
+        int captureWidth,
+        int captureHeight,
+        double zoomOutMax1080PRatio,
+        double currentZoom,
+        double mapScaleFactor,
+        SceneBaseMap scene,
+        Point2f? expectedCenterGenshin,
+        double maxCenterDistGenshin)
+    {
+        if (!IsRectSizeAndAspectValid(
+                rect,
+                minWidth: isTeyvat ? 20 : 40,
+                minHeight: isTeyvat ? 12 : 25,
+                captureWidth,
+                captureHeight,
+                minAspectRatio: isTeyvat ? 0.80 : 0.65,
+                maxAspectRatio: isTeyvat ? 1.25 : 1.45))
+        {
+            return false;
+        }
+
+        int scale = isTeyvat ? BigMapTeyvat256Layer.BigMap256ScaleTo2048 : 1;
+        var scaledRect = new Rect(rect.X * scale, rect.Y * scale, rect.Width * scale, rect.Height * scale);
+        if (scene.ConvertImageCoordinatesToGenshinMapCoordinates(scaledRect) is not { Width: > 0, Height: > 0 } converted)
+        {
+            return false;
+        }
+
+        if (isTeyvat && currentZoom is >= 1.0 and <= 6.0 && mapScaleFactor > 0 && zoomOutMax1080PRatio > 0)
+        {
+            double expectedWorldWidth = captureWidth / zoomOutMax1080PRatio * currentZoom / mapScaleFactor;
+            if (converted.Width < expectedWorldWidth * 0.65 || converted.Width > expectedWorldWidth * 1.50)
+            {
+                return false;
+            }
+        }
+
+        if (expectedCenterGenshin is Point2f prior && maxCenterDistGenshin > 0)
+        {
+            var center = new Point2f(converted.X + converted.Width / 2f, converted.Y + converted.Height / 2f);
+            double distance = Math.Sqrt(Math.Pow(center.X - prior.X, 2) + Math.Pow(center.Y - prior.Y, 2));
+            return distance <= maxCenterDistGenshin;
+        }
+
+        return true;
+    }
+
     private static bool IsRectSizeAndAspectValid(
         Rect rect,
         int minWidth,
         int minHeight,
         int captureWidth,
-        int captureHeight)
+        int captureHeight,
+        double minAspectRatio = 0.65,
+        double maxAspectRatio = 1.45)
     {
         if (rect == default || rect.Width <= minWidth || rect.Height <= minHeight)
         {
@@ -493,7 +547,7 @@ internal static class BigMapRegionMatcher
         double targetAspect = captureWidth / (double)Math.Max(1, captureHeight);
         double foundAspect = rect.Width / (double)rect.Height;
         double aspectRatio = foundAspect / targetAspect;
-        return double.IsFinite(aspectRatio) && aspectRatio >= 0.65 && aspectRatio <= 1.45;
+        return double.IsFinite(aspectRatio) && aspectRatio >= minAspectRatio && aspectRatio <= maxAspectRatio;
     }
 
     private static bool IsRectGeometricallyValid(
@@ -505,9 +559,11 @@ internal static class BigMapRegionMatcher
         int scaleTo2048,
         SceneBaseMap scene,
         Point2f expectedCenterGenshin,
-        double maxCenterDistGenshin)
+        double maxCenterDistGenshin,
+        double minAspectRatio = 0.65,
+        double maxAspectRatio = 1.45)
     {
-        if (!IsRectSizeAndAspectValid(rect, minWidth, minHeight, captureWidth, captureHeight))
+        if (!IsRectSizeAndAspectValid(rect, minWidth, minHeight, captureWidth, captureHeight, minAspectRatio, maxAspectRatio))
         {
             return false;
         }

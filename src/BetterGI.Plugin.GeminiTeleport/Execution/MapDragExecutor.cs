@@ -41,7 +41,7 @@ internal sealed record DragStepOutcome(
 /// 大地图单段拖动执行器：
 /// 1. 数学投影避让当前视图内所有传送点图标，杜绝压中图标导致的拖动失效；
 /// 2. 仿射死区阻尼模型（actualPx = slope * (intentPx - deadzone)）分图/分缩放档精确补偿并 EMA 自校准斜率；
-/// 3. 按实机极速基准参数（preHold=25ms / step0=35ms / MinBrakeHold=100ms）执行并在刹车期间并行停稳 + SIFT/Rect；
+/// 3. 按操作档位执行分步拖动与刹车，按识别档位在刹车期间并行停稳与 SIFT/Rect 定位；
 /// 4. 12 点宽网格采样 + 平坦海面方差保护，避免纯海洋误判未拖动。
 /// </summary>
 internal sealed class MapDragExecutor
@@ -49,14 +49,14 @@ internal sealed class MapDragExecutor
     internal const int MapSamplePointCount = 12;
     private const int MoveStepDivisorPx = 40;
     private const int MaxMoveSteps = 45;
-    private const int MinBrakeHoldMs = 100;
+    private const int LongDragThresholdPx = 950;
 
-    private const double DefaultLowZoomSlope = 0.93;
-    private const double DefaultLowZoomDeadzonePx = 58.0;
+    private const double DefaultLowZoomSlope = 0.94;
+    private const double DefaultLowZoomDeadzonePx = 63.0;
     private const double DefaultHighZoomSlope = 1.00;
-    private const double DefaultHighZoomDeadzonePx = 46.0;
-    private const double DefaultNonTeyvatSlope = 0.88;
-    private const double DefaultNonTeyvatDeadzonePx = 45.0;
+    private const double DefaultHighZoomDeadzonePx = 63.0;
+    private const double DefaultNonTeyvatSlope = 0.96;
+    private const double DefaultNonTeyvatDeadzonePx = 63.0;
 
     private static readonly object EfficiencyLock = new();
     private static readonly Dictionary<string, double> MapSlopeRatios = new(StringComparer.Ordinal);
@@ -68,12 +68,13 @@ internal sealed class MapDragExecutor
     private readonly string _mapMatchingMethod;
     private readonly ILogger _logger;
     private readonly CancellationToken _ct;
-    private readonly double _extraDelayFactor;
+    private readonly GeminiDelayProfile _delays;
 
     public MapDragExecutor(
         GameRuntime runtime,
         TpConfig tpConfig,
         GeminiTeleportSettings settings,
+        GeminiDelayProfile delays,
         GeminiTeleportAssets assets,
         string mapMatchingMethod,
         ILogger logger,
@@ -86,7 +87,7 @@ internal sealed class MapDragExecutor
         _mapMatchingMethod = mapMatchingMethod;
         _logger = logger;
         _ct = ct;
-        _extraDelayFactor = settings.MapZoomDistanceForce > 0 ? 1.0 + settings.MapZoomDistanceForce * 0.2 : 1.0;
+        _delays = delays;
     }
 
     public static double CurrentEfficiencyRatio => GetEfficiencyRatio(MapTypes.Teyvat.ToString());
@@ -210,10 +211,9 @@ internal sealed class MapDragExecutor
         Point2f recognizedCenter = currentCenter;
         Rect verifiedRect = default;
 
-        int opDelay = ApplyExtra(_settings.TeleportOperationDelayMilliseconds);
-        int stepInterval = ApplyExtra(_settings.StepIntervalMilliseconds);
-        int preHold = Math.Max(15, opDelay);
-        int step0Hold = ApplyExtra(35);
+        int stepInterval = _delays.DragStepIntervalMs;
+        int preHold = _delays.DragPreHoldMs;
+        int step0Hold = _delays.DragStep0HoldMs;
 
         MoveTo1080P(startPt.X, startPt.Y, realRect);
         await PreciseDelayHelper.DelayAsync(_runtime, preHold, _ct);
@@ -261,19 +261,28 @@ internal sealed class MapDragExecutor
                     if (TryCaptureCentralMapSamples(snapMid.SrcMat, sampleMid)
                         && AreMapSamplesClose(sampleMid, sampleBefore, maxChannelDiff: 2))
                     {
+                        using var scaleBtn = snapMid.Find(_assets.MapScaleButtonRo);
                         using var escBtn = snapMid.Find(_assets.MapCloseButtonWhiteRo);
-                        if (escBtn.IsExist())
+                        if (scaleBtn.IsExist() && escBtn.IsExist())
                         {
                             blockedByPopup = true;
-                            _logger.LogWarning("[GeminiDrag] 检测到弹层遮挡拖动，按 ESC 关闭后重试");
                             _runtime.Input.Foreground.Mouse.LeftButtonUp();
                             isMouseDown = false;
-                            await PreciseDelayHelper.DelayAsync(_runtime, ApplyExtra(160), _ct);
-                            _runtime.Input.Foreground.Keyboard.KeyPress(User32.VK.VK_ESCAPE);
-                            await PreciseDelayHelper.DelayAsync(_runtime, ApplyExtra(220), _ct);
+                            await PreciseDelayHelper.DelayAsync(_runtime, _delays.WhitePanelDismissDelayMs, _ct);
+
+                            using var snapBeforeEsc = _runtime.CaptureToRectArea();
+                            using var scaleBeforeEsc = snapBeforeEsc.Find(_assets.MapScaleButtonRo);
+                            using var whiteBeforeEsc = snapBeforeEsc.Find(_assets.MapCloseButtonWhiteRo);
+                            if (scaleBeforeEsc.IsExist() && whiteBeforeEsc.IsExist())
+                            {
+                                _logger.LogWarning("[GeminiDrag] 检测到弹层遮挡拖动，按 ESC 关闭后重试");
+                                _runtime.Input.Foreground.Keyboard.KeyPress(User32.VK.VK_ESCAPE);
+                                await PreciseDelayHelper.DelayAsync(_runtime, _delays.PopupDismissAfterEscDelayMs, _ct);
+                            }
+
                             break;
                         }
-                        else if (!sampleIsFlat && dragLenPx >= 120 && _settings.StepIntervalMilliseconds > 6)
+                        else if (!sampleIsFlat && dragLenPx >= 120 && stepInterval > 6)
                         {
                             midCheckZeroMove = true;
                             break;
@@ -289,8 +298,8 @@ internal sealed class MapDragExecutor
                     hasSample ? sampleBefore : null,
                     expectMotion: rawExpectedWorldDist > 180 && !sampleIsFlat,
                     dragLenPx: dragLenPx,
-                    motionWaitMs: ApplyExtra(130),
-                    stableTimeoutMs: ApplyExtra(dragLenPx > 1200 ? 320 : 250));
+                    motionWaitMs: _delays.DragMotionWaitMs,
+                    stableTimeoutMs: _delays.GetDragStableTimeoutMs(dragLenPx > LongDragThresholdPx));
 
                 if (!confirmedMotion)
                 {
@@ -328,7 +337,7 @@ internal sealed class MapDragExecutor
                     verifiedRect = usedDeadReckon ? default : locateResult.VerifiedRect;
 
                     double heldMs = Stopwatch.GetElapsedTime(dragEndTick).TotalMilliseconds;
-                    int minBrakeMs = ApplyExtra(MinBrakeHoldMs);
+                    int minBrakeMs = _delays.DragMinBrakeHoldMs;
                     if (heldMs < minBrakeMs)
                     {
                         await PreciseDelayHelper.DelayAsync(_runtime, (int)Math.Ceiling(minBrakeMs - heldMs), _ct);
@@ -651,23 +660,27 @@ internal sealed class MapDragExecutor
     }
 
     internal static bool AreMapSamplesClose(ReadOnlySpan<Vec3b> a, ReadOnlySpan<Vec3b> b, int maxChannelDiff)
+        => CountCloseMapSamples(a, b, maxChannelDiff) == MapSamplePointCount;
+
+    internal static int CountCloseMapSamples(ReadOnlySpan<Vec3b> a, ReadOnlySpan<Vec3b> b, int maxChannelDiff)
     {
         if (a.Length < MapSamplePointCount || b.Length < MapSamplePointCount)
         {
-            return false;
+            return 0;
         }
 
+        int closeCount = 0;
         for (int i = 0; i < MapSamplePointCount; i++)
         {
-            if (Math.Abs(a[i].Item0 - b[i].Item0) > maxChannelDiff
-                || Math.Abs(a[i].Item1 - b[i].Item1) > maxChannelDiff
-                || Math.Abs(a[i].Item2 - b[i].Item2) > maxChannelDiff)
+            if (Math.Abs(a[i].Item0 - b[i].Item0) <= maxChannelDiff
+                && Math.Abs(a[i].Item1 - b[i].Item1) <= maxChannelDiff
+                && Math.Abs(a[i].Item2 - b[i].Item2) <= maxChannelDiff)
             {
-                return false;
+                closeCount++;
             }
         }
 
-        return true;
+        return closeCount;
     }
 
     private async Task<bool> WaitDragSettleAsync(
@@ -716,9 +729,9 @@ internal sealed class MapDragExecutor
             }
         }
 
-        // 阶段 B：等待画面停稳（MinBrakeHoldMs=100ms 仍由调用方在定位后兜底）
-        bool isLongDrag = dragLenPx > 1200;
-        int minSettleMs = ApplyExtra(isLongDrag ? 65 : 25);
+        // 阶段 B：等待画面停稳，调用方在定位后补足最短刹车时长。
+        bool isLongDrag = dragLenPx > LongDragThresholdPx;
+        int minSettleMs = _delays.GetDragMinSettleMs(isLongDrag);
         const int requiredHits = 2;
         const int pollMs = 20;
 
@@ -770,6 +783,4 @@ internal sealed class MapDragExecutor
 
         return true;
     }
-
-    private int ApplyExtra(int baseMs) => PreciseDelayHelper.ApplyExtraDelay(baseMs, _extraDelayFactor);
 }

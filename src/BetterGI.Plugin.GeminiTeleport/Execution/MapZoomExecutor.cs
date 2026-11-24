@@ -1,7 +1,9 @@
 using BetterGenshinImpact.GameTask;
 using BetterGenshinImpact.GameTask.AutoTrackPath;
+using BetterGenshinImpact.GameTask.Common;
 using BetterGenshinImpact.GameTask.Runtime;
 using Microsoft.Extensions.Logging;
+using OpenCvSharp;
 using System;
 using System.Diagnostics;
 using System.Threading;
@@ -11,8 +13,8 @@ namespace BetterGI.Plugin.GeminiTeleport;
 
 /// <summary>
 /// 大地图缩放执行器：
-/// - 小幅度缩放（|Δz| ≤ WheelZoomMaxDelta 且开启滚轮）优先采用鼠标滚轮并做步距 EMA 自校准（65ms 停稳）；
-/// - 大幅度缩放或滚轮兜底采用实时窗口坐标滑块拖动（默认 25ms/步，约 130ms 完成）。
+/// 小幅度缩放优先使用滚轮，按步距偏差调整 EMA 收敛速度；大幅度缩放和滚轮兜底使用滑块。
+/// 操作档位控制滚轮和滑块节奏，识别档位控制滚轮和滑块缩放后的画面停稳等待。
 /// </summary>
 internal sealed class MapZoomExecutor
 {
@@ -27,12 +29,13 @@ internal sealed class MapZoomExecutor
     private readonly GeminiTeleportSettings _settings;
     private readonly ILogger _logger;
     private readonly CancellationToken _ct;
-    private readonly double _extraDelayFactor;
+    private readonly GeminiDelayProfile _delays;
 
     public MapZoomExecutor(
         GameRuntime runtime,
         TpConfig tpConfig,
         GeminiTeleportSettings settings,
+        GeminiDelayProfile delays,
         ILogger logger,
         CancellationToken ct)
     {
@@ -41,7 +44,7 @@ internal sealed class MapZoomExecutor
         _settings = settings;
         _logger = logger;
         _ct = ct;
-        _extraDelayFactor = settings.MapZoomDistanceForce > 0 ? 1.0 + settings.MapZoomDistanceForce * 0.2 : 1.0;
+        _delays = delays;
     }
 
     public static double CurrentWheelZoomPerNotch
@@ -84,7 +87,7 @@ internal sealed class MapZoomExecutor
         }
 
         double delta = Math.Abs(targetZoom - currentZoom);
-        int estNotches = (int)Math.Round(delta / Math.Max(0.04, CurrentWheelZoomPerNotch));
+        int estNotches = (int)Math.Round(delta / Math.Max(0.02, CurrentWheelZoomPerNotch));
         if (_settings.EnableWheelZoom && delta <= _settings.WheelZoomMaxDelta && estNotches <= MaxWheelNotchesSingleShot)
         {
             double afterWheel = await AdjustByWheelAsync(currentZoom, targetZoom, measureZoom, probe);
@@ -121,14 +124,14 @@ internal sealed class MapZoomExecutor
 
         // 光标置于地图安全中心再滚动
         MoveTo1080P(960, 540);
-        await PreciseDelayHelper.DelayAsync(_runtime, ApplyExtra(10), _ct);
+        await PreciseDelayHelper.DelayAsync(_runtime, _delays.WheelPreScrollDelayMs, _ct);
 
         // 缩放语义：1.0 最大(放大), 6.0 最小(缩小)；向下滚(-1)增大 zoomLevel，向上滚(+1)减小 zoomLevel
         int sign = targetZoom > currentZoom ? -1 : 1;
         double perNotch = CurrentWheelZoomPerNotch;
-        int notches = Math.Clamp((int)Math.Round(Math.Abs(targetZoom - currentZoom) / Math.Max(0.04, perNotch)), 1, MaxWheelNotchesSingleShot);
+        int notches = Math.Clamp((int)Math.Round(Math.Abs(targetZoom - currentZoom) / Math.Max(0.02, perNotch)), 1, MaxWheelNotchesSingleShot);
 
-        int intervalMs = ApplyExtra(10);
+        int intervalMs = _delays.WheelNotchIntervalMs;
         for (int i = 0; i < notches; i++)
         {
             _ct.ThrowIfCancellationRequested();
@@ -139,16 +142,18 @@ internal sealed class MapZoomExecutor
             }
         }
 
-        await PreciseDelayHelper.DelayAsync(_runtime, ApplyExtra(65), _ct);
+        await PreciseDelayHelper.DelayAsync(_runtime, _delays.WheelSettleMs, _ct);
         double afterZoom = measureZoom();
         double actualDelta = afterZoom - currentZoom;
 
         if (actualDelta * (targetZoom - currentZoom) > 0 && Math.Abs(actualDelta) >= 0.03d)
         {
-            double measuredPerNotch = Math.Clamp(Math.Abs(actualDelta) / notches, 0.04d, 0.20d);
+            double measuredPerNotch = Math.Clamp(Math.Abs(actualDelta) / notches, 0.02d, 0.25d);
             lock (CalibLock)
             {
-                _wheelZoomPerNotch = _wheelZoomPerNotch * 0.7 + measuredPerNotch * 0.3;
+                double relDiff = Math.Abs(measuredPerNotch - _wheelZoomPerNotch) / Math.Max(0.02d, _wheelZoomPerNotch);
+                double alpha = relDiff > 0.25d ? 0.7d : 0.3d;
+                _wheelZoomPerNotch = Math.Clamp(_wheelZoomPerNotch * (1.0d - alpha) + measuredPerNotch * alpha, 0.02d, 0.25d);
             }
         }
 
@@ -173,7 +178,11 @@ internal sealed class MapZoomExecutor
         double targetY = _tpConfig.ZoomStartY + (_tpConfig.ZoomEndY - _tpConfig.ZoomStartY) * (aimedZoom - 1.0d) / 5.0d;
         double sliderX = ZoomButtonX1080 + 10.0d;
 
-        int opDelay = ApplyExtra(_settings.TeleportOperationDelayMilliseconds);
+        double zoomDelta = Math.Abs(currentZoom - targetZoom);
+        var sampleBefore = new Vec3b[MapDragExecutor.MapSamplePointCount];
+        bool hasSampleBefore = TryCaptureSliderCanvasSamples(sampleBefore);
+        bool sampleIsFlat = hasSampleBefore && MapDragExecutor.IsMapSampleFlat(sampleBefore);
+        int opDelay = _delays.OperationStepDelayMs;
 
         MoveTo1080P(sliderX, initialY);
         await PreciseDelayHelper.DelayAsync(_runtime, opDelay, _ct);
@@ -191,7 +200,8 @@ internal sealed class MapZoomExecutor
 
         await PreciseDelayHelper.DelayAsync(_runtime, opDelay, _ct);
         MoveTo1080P(960, 540);
-        await PreciseDelayHelper.DelayAsync(_runtime, ApplyExtra(15), _ct);
+        await PreciseDelayHelper.DelayAsync(_runtime, _delays.SliderPostMoveSettleMs, _ct);
+        await WaitSliderCanvasSettleAsync(hasSampleBefore ? sampleBefore : null, sampleIsFlat, zoomDelta);
 
         double afterZoom = measureZoom();
         if (targetZoom > 1.15d && targetZoom < 5.85d && Math.Abs(afterZoom - targetZoom) <= 0.35d)
@@ -208,8 +218,94 @@ internal sealed class MapZoomExecutor
         return afterZoom;
     }
 
+    private async Task WaitSliderCanvasSettleAsync(Vec3b[]? sampleBefore, bool sampleIsFlat, double zoomDelta)
+    {
+        if (zoomDelta < 0.15d)
+        {
+            return;
+        }
+
+        var curSamples = new Vec3b[MapDragExecutor.MapSamplePointCount];
+        var prevSamples = new Vec3b[MapDragExecutor.MapSamplePointCount];
+        bool hasPrev = false;
+
+        // 滑块已到位时画布可能还没开始缩放，先用拖动前的样本确认运动。
+        if (sampleBefore is not null && !sampleIsFlat && zoomDelta >= 0.25d)
+        {
+            long motionStartTick = Stopwatch.GetTimestamp();
+            int motionWaitMs = _delays.SliderZoomMotionWaitMs;
+            while (Stopwatch.GetElapsedTime(motionStartTick).TotalMilliseconds < motionWaitMs)
+            {
+                if (TryCaptureSliderCanvasSamples(curSamples)
+                    && MapDragExecutor.CountCloseMapSamples(curSamples, sampleBefore, maxChannelDiff: 3) <= 9)
+                {
+                    (curSamples, prevSamples) = (prevSamples, curSamples);
+                    hasPrev = true;
+                    break;
+                }
+
+                await PreciseDelayHelper.DelayAsync(_runtime, 15, _ct);
+            }
+
+            if (!hasPrev)
+            {
+                return;
+            }
+        }
+
+        bool isLargeZoom = zoomDelta >= 1.2d;
+        int minSettleMs = _delays.GetSliderZoomMinSettleMs(isLargeZoom);
+        int stableTimeoutMs = _delays.GetSliderZoomStableTimeoutMs(isLargeZoom);
+        const int pollMs = 20;
+        int hits = 0;
+        long settleStartTick = Stopwatch.GetTimestamp();
+
+        if (hasPrev)
+        {
+            await PreciseDelayHelper.DelayAsync(_runtime, pollMs, _ct);
+        }
+
+        // 相邻帧至少 10 点一致，允许少量地名或图标渐显。
+        while (Stopwatch.GetElapsedTime(settleStartTick).TotalMilliseconds < stableTimeoutMs)
+        {
+            if (TryCaptureSliderCanvasSamples(curSamples))
+            {
+                hits = hasPrev && MapDragExecutor.CountCloseMapSamples(curSamples, prevSamples, maxChannelDiff: 3) >= 10
+                    ? hits + 1
+                    : 0;
+                if (hits >= 2 && Stopwatch.GetElapsedTime(settleStartTick).TotalMilliseconds >= minSettleMs)
+                {
+                    return;
+                }
+
+                (curSamples, prevSamples) = (prevSamples, curSamples);
+                hasPrev = true;
+            }
+            else
+            {
+                hits = 0;
+                hasPrev = false;
+            }
+
+            await PreciseDelayHelper.DelayAsync(_runtime, pollMs, _ct);
+        }
+    }
+
+    private bool TryCaptureSliderCanvasSamples(Span<Vec3b> samples)
+    {
+        _ct.ThrowIfCancellationRequested();
+        try
+        {
+            using var snapshot = _runtime.CaptureToRectArea();
+            return MapDragExecutor.TryCaptureCentralMapSamples(snapshot.SrcMat, samples);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogDebug(ex, "[GeminiZoom] 滑块缩放画布采样失败");
+            return false;
+        }
+    }
+
     public void MoveTo1080P(double x1080, double y1080)
         => FastInputHelper.MoveTo1080P(_runtime, x1080, y1080);
-
-    private int ApplyExtra(int baseMs) => PreciseDelayHelper.ApplyExtraDelay(baseMs, _extraDelayFactor);
 }

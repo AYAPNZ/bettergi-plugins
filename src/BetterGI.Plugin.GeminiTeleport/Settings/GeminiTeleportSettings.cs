@@ -1,4 +1,5 @@
 using System;
+using System.Text.Json.Serialization;
 
 namespace BetterGI.Plugin.GeminiTeleport;
 
@@ -7,13 +8,15 @@ namespace BetterGI.Plugin.GeminiTeleport;
 /// </summary>
 public sealed class GeminiTeleportSettings
 {
-    public const int CurrentCostModelVersion = 4;
+    public const int CurrentCostModelVersion = 5;
 
     public const double DefaultMaxZoomLevel = 6.0d;
     public const double DefaultMinZoomLevel = 1.0d;
-    public const int DefaultStepIntervalMilliseconds = 5;
-    public const int DefaultTeleportOperationDelayMilliseconds = 25;
-    public const double DefaultMapZoomDistanceForce = 0d;
+    public const int CurrentDelaySettingsVersion = 1;
+    public const double MinDelayScale = 0.2d;
+    public const double DefaultDelayScale = 1.0d;
+    public const double MaxDelayScale = 3.0d;
+    public const double DelayScaleStep = 0.2d;
     public const bool DefaultEnableWheelZoom = true;
     public const double DefaultWheelZoomMaxDelta = 1.1d;
     public const bool DefaultAllowDragOutsideWindow = true;
@@ -21,7 +24,7 @@ public sealed class GeminiTeleportSettings
     public const bool DefaultDebugProbeMode = true;
 
     public const double DefaultCostSwitchAreaMs = 560d;
-    public const double DefaultCostZoomSliderBaseMs = 135d;
+    public const double DefaultCostZoomSliderBaseMs = 280d;
     public const double DefaultCostZoomWheelBaseMs = 80d;
     public const double DefaultCostDragFixedMs = 215d;
     public const double DefaultCostDragMsPer100Px = 10d;
@@ -34,14 +37,26 @@ public sealed class GeminiTeleportSettings
     /// <summary>最小缩放等级（1.0~6.0，相邻传送点附近的最放大下限）。</summary>
     public double MinZoomLevel { get; set; } = DefaultMinZoomLevel;
 
-    /// <summary>鼠标移动时间间隔（1~100 ms，拖图分步间隔）。</summary>
-    public int StepIntervalMilliseconds { get; set; } = DefaultStepIntervalMilliseconds;
+    /// <summary>传送整体操作延时档位，控制键鼠输入节奏。</summary>
+    public double OperationDelayScale { get; set; } = DefaultDelayScale;
 
-    /// <summary>传送操作延时（10~200 ms，滑块拖动、按住/松开等单步基准延时）。</summary>
-    public int TeleportOperationDelayMilliseconds { get; set; } = DefaultTeleportOperationDelayMilliseconds;
+    /// <summary>传送整体识别延时档位，控制画面识别等待和超时。</summary>
+    public double RecognitionDelayScale { get; set; } = DefaultDelayScale;
 
-    /// <summary>传送整体识别延时（0~5，0 无额外延时，&gt;0 附加 1 + 0.2×v 倍率）。</summary>
-    public double MapZoomDistanceForce { get; set; } = DefaultMapZoomDistanceForce;
+    public int DelaySettingsVersion { get; set; }
+
+    // 仅用于读取旧版设置。规范化后的副本会省略这些字段。
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? StepIntervalMilliseconds { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? TeleportOperationDelayMilliseconds { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? MapZoomDistanceForce { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? CompletionPollIntervalMilliseconds { get; set; }
 
     /// <summary>小幅度缩放优先使用鼠标滚轮。</summary>
     public bool EnableWheelZoom { get; set; } = DefaultEnableWheelZoom;
@@ -51,9 +66,6 @@ public sealed class GeminiTeleportSettings
 
     /// <summary>允许拖动地图时鼠标超出游戏窗口（最高到当前显示器安全边界，窗口模式下可拉长单步跑道）。</summary>
     public bool AllowDragOutsideWindow { get; set; } = DefaultAllowDragOutsideWindow;
-
-    /// <summary>传送落地检测轮询间隔（100~1500 ms，默认 200 ms；触发传送前 1200 ms 静默零截图）。</summary>
-    public int CompletionPollIntervalMilliseconds { get; set; } = DefaultCompletionPollIntervalMilliseconds;
 
     /// <summary>Debug 性能探测模式开关：记录每步耗时、路径对比与阻尼样本到 probe_metrics.jsonl。</summary>
     public bool DebugProbeMode { get; set; } = DefaultDebugProbeMode;
@@ -71,9 +83,28 @@ public sealed class GeminiTeleportSettings
     public double CostLocalLocateMs { get; set; } = DefaultCostLocalLocateMs;
     public double CostSecondarySelectMs { get; set; } = DefaultCostSecondarySelectMs;
 
-    /// <summary>返回经范围钳位及代际权重迁移后的安全副本。</summary>
+    public static double NormalizeDelayScale(double value)
+    {
+        double clamped = ClampFinite(value, MinDelayScale, MaxDelayScale, DefaultDelayScale);
+        double snapped = Math.Round(clamped * (1.0d / DelayScaleStep), MidpointRounding.AwayFromZero) * DelayScaleStep;
+        return Math.Round(snapped, 1, MidpointRounding.AwayFromZero);
+    }
+
+    internal GeminiDelayProfile CreateDelayProfile()
+        => GeminiDelayProfile.Create(OperationDelayScale, RecognitionDelayScale);
+
+    /// <summary>返回经范围钳位、档位吸附和旧设置迁移后的安全副本。</summary>
     public GeminiTeleportSettings Normalize()
     {
+        double opScale = NormalizeDelayScale(OperationDelayScale);
+        double recogScale = NormalizeDelayScale(RecognitionDelayScale);
+        if (DelaySettingsVersion < CurrentDelaySettingsVersion
+            && MapZoomDistanceForce is double legacyForce && double.IsFinite(legacyForce) && legacyForce > 0d
+            && Math.Abs(recogScale - DefaultDelayScale) < 1e-6)
+        {
+            recogScale = NormalizeDelayScale(1.0d + Math.Clamp(legacyForce, 0d, 5d) * 0.2d);
+        }
+
         double minZoom = ClampFinite(MinZoomLevel, 1.0d, 6.0d, DefaultMinZoomLevel);
         double maxZoom = Math.Max(minZoom, ClampFinite(MaxZoomLevel, 1.0d, 6.0d, DefaultMaxZoomLevel));
         bool needMigrate = CostModelVersion < CurrentCostModelVersion;
@@ -82,20 +113,23 @@ public sealed class GeminiTeleportSettings
         {
             MinZoomLevel = minZoom,
             MaxZoomLevel = maxZoom,
-            StepIntervalMilliseconds = Math.Clamp(StepIntervalMilliseconds, 1, 100),
-            TeleportOperationDelayMilliseconds = Math.Clamp(TeleportOperationDelayMilliseconds, 10, 200),
-            MapZoomDistanceForce = ClampFinite(MapZoomDistanceForce, 0d, 5d, DefaultMapZoomDistanceForce),
+            OperationDelayScale = opScale,
+            RecognitionDelayScale = recogScale,
+            DelaySettingsVersion = CurrentDelaySettingsVersion,
+            StepIntervalMilliseconds = null,
+            TeleportOperationDelayMilliseconds = null,
+            MapZoomDistanceForce = null,
+            CompletionPollIntervalMilliseconds = null,
             EnableWheelZoom = EnableWheelZoom,
             WheelZoomMaxDelta = ClampFinite(WheelZoomMaxDelta, 0.1d, 2.5d, DefaultWheelZoomMaxDelta),
             AllowDragOutsideWindow = AllowDragOutsideWindow,
-            CompletionPollIntervalMilliseconds = Math.Clamp(CompletionPollIntervalMilliseconds, 100, 1500),
             DebugProbeMode = DebugProbeMode,
             CostModelVersion = CurrentCostModelVersion,
             CostSwitchAreaMs = needMigrate
                 ? MigrateLegacyDefaults(CostSwitchAreaMs, [615d, 580d], DefaultCostSwitchAreaMs, 50d, 5000d, DefaultCostSwitchAreaMs)
                 : ClampFinite(CostSwitchAreaMs, 50d, 5000d, DefaultCostSwitchAreaMs),
             CostZoomSliderBaseMs = needMigrate
-                ? MigrateLegacyDefaults(CostZoomSliderBaseMs, [260d, 240d], DefaultCostZoomSliderBaseMs, 30d, 3000d, DefaultCostZoomSliderBaseMs)
+                ? MigrateLegacyDefaults(CostZoomSliderBaseMs, [260d, 240d, 135d], DefaultCostZoomSliderBaseMs, 30d, 3000d, DefaultCostZoomSliderBaseMs)
                 : ClampFinite(CostZoomSliderBaseMs, 30d, 3000d, DefaultCostZoomSliderBaseMs),
             CostZoomWheelBaseMs = needMigrate
                 ? MigrateLegacyDefaults(CostZoomWheelBaseMs, [100d, 108d], DefaultCostZoomWheelBaseMs, 20d, 2000d, DefaultCostZoomWheelBaseMs)
