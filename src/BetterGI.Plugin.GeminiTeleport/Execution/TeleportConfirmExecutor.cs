@@ -181,188 +181,185 @@ internal sealed class TeleportConfirmExecutor
         GiTpPosition? targetTp = null,
         Func<Task<(double ClickX, double ClickY)?>>? recenterAndRecomputeClickAsync = null)
     {
-        using (probe?.MeasureStage("ClickAndConfirm"))
-        {
-            await FastInputHelper.FastClickCaptureAsync(
-                _runtime,
-                _captureRect.Width,
-                _captureRect.Height,
-                clickX,
-                clickY,
-                preDownMs: _delays.ClickPreDownMs,
-                holdMs: _delays.ClickHoldMs,
-                _ct);
+        await FastInputHelper.FastClickCaptureAsync(
+            _runtime,
+            _captureRect.Width,
+            _captureRect.Height,
+            clickX,
+            clickY,
+            preDownMs: _delays.ClickPreDownMs,
+            holdMs: _delays.ClickHoldMs,
+            _ct);
 
-            var status = await FastConfirmByFKeyAsync();
-            if (status == FastConfirmStatus.OptionListDetected)
+        var status = await FastConfirmByFKeyAsync();
+        if (status == FastConfirmStatus.OptionListDetected)
+        {
+            await PreciseDelayHelper.DelayAsync(_runtime, _delays.OptionListPopupDelayMs, _ct);
+            using var raOpt = _runtime.CaptureToRectArea();
+            await ClickTpPointFromUiAsync(raOpt, targetTp);
+        }
+        else if (status != FastConfirmStatus.Entered)
+        {
+            bool hasTpBtn = false;
+            bool hasOptionList = false;
+            bool hasTpBtnOrOptions = false;
+            bool hasWhiteClose = false;
+            using (var raCheck = _runtime.CaptureToRectArea())
+            using (var tpBtn = raCheck.Find(_assets.TeleportButtonRo))
+            using (var mapClose = raCheck.Find(RecognitionAssets.Get("QuickTeleport", "MapCloseButton", raCheck)))
+            using (var whiteClose = raCheck.Find(_assets.MapCloseButtonWhiteRo))
+            {
+                hasWhiteClose = whiteClose.IsExist();
+                hasTpBtn = tpBtn.IsExist();
+                hasOptionList = !hasTpBtn && mapClose.IsEmpty() && !hasWhiteClose && HasAnyMapChooseIcon(raCheck);
+                hasTpBtnOrOptions = hasTpBtn || hasOptionList;
+                if (hasTpBtn)
+                {
+                    await ClickTpPointFromUiAsync(raCheck, targetTp);
+                }
+            }
+
+            if (hasOptionList)
             {
                 await PreciseDelayHelper.DelayAsync(_runtime, _delays.OptionListPopupDelayMs, _ct);
-                using var raOpt = _runtime.CaptureToRectArea();
-                await ClickTpPointFromUiAsync(raOpt, targetTp, probe);
+                using var raOptCheck = _runtime.CaptureToRectArea();
+                await ClickTpPointFromUiAsync(raOptCheck, targetTp);
             }
-            else if (status != FastConfirmStatus.Entered)
+
+            if (!hasTpBtnOrOptions)
             {
-                bool hasTpBtn = false;
-                bool hasOptionList = false;
-                bool hasTpBtnOrOptions = false;
-                bool hasWhiteClose = false;
-                using (var raCheck = _runtime.CaptureToRectArea())
-                using (var tpBtn = raCheck.Find(_assets.TeleportButtonRo))
-                using (var mapClose = raCheck.Find(RecognitionAssets.Get("QuickTeleport", "MapCloseButton", raCheck)))
-                using (var whiteClose = raCheck.Find(_assets.MapCloseButtonWhiteRo))
+                if (hasWhiteClose)
                 {
-                    hasWhiteClose = whiteClose.IsExist();
-                    hasTpBtn = tpBtn.IsExist();
-                    hasOptionList = !hasTpBtn && mapClose.IsEmpty() && !hasWhiteClose && HasAnyMapChooseIcon(raCheck);
-                    hasTpBtnOrOptions = hasTpBtn || hasOptionList;
-                    if (hasTpBtn)
+                    await DismissWhitePanelIfOpenAsync(knownWhiteCloseOpen: true);
+                }
+
+                double clickX1080 = clickX * 1920.0 / Math.Max(1, _captureRect.Width);
+                double clickY1080 = clickY * 1080.0 / Math.Max(1, _captureRect.Height);
+                bool isNearEdge = clickX1080 < 420.0 || clickX1080 > 1500.0 || clickY1080 < 180.0 || clickY1080 > 900.0;
+                bool confirmed = false;
+
+                if (!isNearEdge)
+                {
+                    double fallbackY = Math.Max(1.0, clickY - 10.0 * _runtime.SystemInfo.ZoomOutMax1080PRatio);
+                    _logger.LogDebug("[GeminiConfirm] 精确中心点击未命中传送面板，关闭弹层后改点微偏上方(-10px)({X:0},{Y:0})", clickX, fallbackY);
+                    await FastInputHelper.FastClickCaptureAsync(
+                        _runtime,
+                        _captureRect.Width,
+                        _captureRect.Height,
+                        clickX,
+                        fallbackY,
+                        preDownMs: _delays.ClickPreDownMs,
+                        holdMs: _delays.ClickHoldMs,
+                        _ct);
+
+                    var fallbackStatus = await FastConfirmByFKeyAsync();
+                    if (fallbackStatus == FastConfirmStatus.Entered)
                     {
-                        await ClickTpPointFromUiAsync(raCheck, targetTp, probe);
+                        confirmed = true;
+                    }
+                    else if (fallbackStatus == FastConfirmStatus.OptionListDetected)
+                    {
+                        await PreciseDelayHelper.DelayAsync(_runtime, _delays.OptionListPopupDelayMs, _ct);
+                        using var raOpt2 = _runtime.CaptureToRectArea();
+                        await ClickTpPointFromUiAsync(raOpt2, targetTp);
+                        confirmed = true;
+                    }
+                    else
+                    {
+                        bool hasTpBtn2 = false;
+                        bool hasOptionList2 = false;
+                        bool canTryFallbackUi = false;
+                        bool fallbackWhiteClose = false;
+                        using (var raFallback2 = _runtime.CaptureToRectArea())
+                        using (var tpBtn2 = raFallback2.Find(_assets.TeleportButtonRo))
+                        using (var mapClose2 = raFallback2.Find(RecognitionAssets.Get("QuickTeleport", "MapCloseButton", raFallback2)))
+                        using (var whiteClose2 = raFallback2.Find(_assets.MapCloseButtonWhiteRo))
+                        {
+                            fallbackWhiteClose = whiteClose2.IsExist();
+                            hasTpBtn2 = tpBtn2.IsExist();
+                            hasOptionList2 = !hasTpBtn2 && mapClose2.IsEmpty() && !fallbackWhiteClose && HasAnyMapChooseIcon(raFallback2);
+                            canTryFallbackUi = hasTpBtn2 || hasOptionList2;
+                            if (hasTpBtn2)
+                            {
+                                await ClickTpPointFromUiAsync(raFallback2, targetTp);
+                                confirmed = true;
+                            }
+                        }
+
+                        if (hasOptionList2)
+                        {
+                            await PreciseDelayHelper.DelayAsync(_runtime, _delays.OptionListPopupDelayMs, _ct);
+                            using var raOptFallback2 = _runtime.CaptureToRectArea();
+                            await ClickTpPointFromUiAsync(raOptFallback2, targetTp);
+                            confirmed = true;
+                        }
+
+                        if (!confirmed && fallbackWhiteClose)
+                        {
+                            await DismissWhitePanelIfOpenAsync(knownWhiteCloseOpen: true);
+                        }
                     }
                 }
 
-                if (hasOptionList)
+                if (!confirmed)
                 {
-                    await PreciseDelayHelper.DelayAsync(_runtime, _delays.OptionListPopupDelayMs, _ct);
-                    using var raOptCheck = _runtime.CaptureToRectArea();
-                    await ClickTpPointFromUiAsync(raOptCheck, targetTp, probe);
-                }
-
-                if (!hasTpBtnOrOptions)
-                {
-                    if (hasWhiteClose)
+                    if (recenterAndRecomputeClickAsync is not null)
                     {
-                        await DismissWhitePanelIfOpenAsync(knownWhiteCloseOpen: true);
-                    }
+                        _logger.LogDebug("[GeminiConfirm] 点击未命中({EdgeFlag})，尝试原位拖回屏幕中心重精定位后再点",
+                            isNearEdge ? "近屏幕边缘" : "已试-10px");
+                        await DismissWhitePanelIfOpenAsync();
+                        var recentered = await recenterAndRecomputeClickAsync();
+                        if (recentered is not (double rx, double ry))
+                        {
+                            throw new TpPointNotActivate("原位回中重精定位未能将传送点拉入安全区");
+                        }
 
-                    double clickX1080 = clickX * 1920.0 / Math.Max(1, _captureRect.Width);
-                    double clickY1080 = clickY * 1080.0 / Math.Max(1, _captureRect.Height);
-                    bool isNearEdge = clickX1080 < 420.0 || clickX1080 > 1500.0 || clickY1080 < 180.0 || clickY1080 > 900.0;
-                    bool confirmed = false;
-
-                    if (!isNearEdge)
-                    {
-                        double fallbackY = Math.Max(1.0, clickY - 10.0 * _runtime.SystemInfo.ZoomOutMax1080PRatio);
-                        _logger.LogDebug("[GeminiConfirm] 精确中心点击未命中传送面板，关闭弹层后改点微偏上方(-10px)({X:0},{Y:0})", clickX, fallbackY);
                         await FastInputHelper.FastClickCaptureAsync(
                             _runtime,
                             _captureRect.Width,
                             _captureRect.Height,
-                            clickX,
-                            fallbackY,
+                            rx,
+                            ry,
                             preDownMs: _delays.ClickPreDownMs,
                             holdMs: _delays.ClickHoldMs,
                             _ct);
 
-                        var fallbackStatus = await FastConfirmByFKeyAsync();
-                        if (fallbackStatus == FastConfirmStatus.Entered)
-                        {
-                            confirmed = true;
-                        }
-                        else if (fallbackStatus == FastConfirmStatus.OptionListDetected)
+                        var recStatus = await FastConfirmByFKeyAsync();
+                        if (recStatus == FastConfirmStatus.OptionListDetected)
                         {
                             await PreciseDelayHelper.DelayAsync(_runtime, _delays.OptionListPopupDelayMs, _ct);
-                            using var raOpt2 = _runtime.CaptureToRectArea();
-                            await ClickTpPointFromUiAsync(raOpt2, targetTp, probe);
-                            confirmed = true;
+                            using var raOpt3 = _runtime.CaptureToRectArea();
+                            await ClickTpPointFromUiAsync(raOpt3, targetTp);
                         }
-                        else
+                        else if (recStatus != FastConfirmStatus.Entered)
                         {
-                            bool hasTpBtn2 = false;
-                            bool hasOptionList2 = false;
-                            bool canTryFallbackUi = false;
-                            bool fallbackWhiteClose = false;
-                            using (var raFallback2 = _runtime.CaptureToRectArea())
-                            using (var tpBtn2 = raFallback2.Find(_assets.TeleportButtonRo))
-                            using (var mapClose2 = raFallback2.Find(RecognitionAssets.Get("QuickTeleport", "MapCloseButton", raFallback2)))
-                            using (var whiteClose2 = raFallback2.Find(_assets.MapCloseButtonWhiteRo))
+                            bool needOptionListDelay = false;
+                            using (var raFallback3 = _runtime.CaptureToRectArea())
+                            using (var tpBtn3 = raFallback3.Find(_assets.TeleportButtonRo))
+                            using (var mapClose3 = raFallback3.Find(RecognitionAssets.Get("QuickTeleport", "MapCloseButton", raFallback3)))
+                            using (var whiteClose3 = raFallback3.Find(_assets.MapCloseButtonWhiteRo))
                             {
-                                fallbackWhiteClose = whiteClose2.IsExist();
-                                hasTpBtn2 = tpBtn2.IsExist();
-                                hasOptionList2 = !hasTpBtn2 && mapClose2.IsEmpty() && !fallbackWhiteClose && HasAnyMapChooseIcon(raFallback2);
-                                canTryFallbackUi = hasTpBtn2 || hasOptionList2;
-                                if (hasTpBtn2)
+                                if (!tpBtn3.IsExist() && mapClose3.IsEmpty() && !whiteClose3.IsExist() && HasAnyMapChooseIcon(raFallback3))
                                 {
-                                    await ClickTpPointFromUiAsync(raFallback2, targetTp, probe);
-                                    confirmed = true;
+                                    needOptionListDelay = true;
+                                }
+                                else
+                                {
+                                    await ClickTpPointFromUiAsync(raFallback3, targetTp);
                                 }
                             }
 
-                            if (hasOptionList2)
+                            if (needOptionListDelay)
                             {
                                 await PreciseDelayHelper.DelayAsync(_runtime, _delays.OptionListPopupDelayMs, _ct);
-                                using var raOptFallback2 = _runtime.CaptureToRectArea();
-                                await ClickTpPointFromUiAsync(raOptFallback2, targetTp, probe);
-                                confirmed = true;
-                            }
-
-                            if (!confirmed && fallbackWhiteClose)
-                            {
-                                await DismissWhitePanelIfOpenAsync(knownWhiteCloseOpen: true);
+                                using var raOptFallback3 = _runtime.CaptureToRectArea();
+                                await ClickTpPointFromUiAsync(raOptFallback3, targetTp);
                             }
                         }
                     }
-
-                    if (!confirmed)
+                    else
                     {
-                        if (recenterAndRecomputeClickAsync is not null)
-                        {
-                            _logger.LogDebug("[GeminiConfirm] 点击未命中({EdgeFlag})，尝试原位拖回屏幕中心重精定位后再点",
-                                isNearEdge ? "近屏幕边缘" : "已试-10px");
-                            await DismissWhitePanelIfOpenAsync();
-                            var recentered = await recenterAndRecomputeClickAsync();
-                            if (recentered is not (double rx, double ry))
-                            {
-                                throw new TpPointNotActivate("原位回中重精定位未能将传送点拉入安全区");
-                            }
-
-                            await FastInputHelper.FastClickCaptureAsync(
-                                _runtime,
-                                _captureRect.Width,
-                                _captureRect.Height,
-                                rx,
-                                ry,
-                                preDownMs: _delays.ClickPreDownMs,
-                                holdMs: _delays.ClickHoldMs,
-                                _ct);
-
-                            var recStatus = await FastConfirmByFKeyAsync();
-                            if (recStatus == FastConfirmStatus.OptionListDetected)
-                            {
-                                await PreciseDelayHelper.DelayAsync(_runtime, _delays.OptionListPopupDelayMs, _ct);
-                                using var raOpt3 = _runtime.CaptureToRectArea();
-                                await ClickTpPointFromUiAsync(raOpt3, targetTp, probe);
-                            }
-                            else if (recStatus != FastConfirmStatus.Entered)
-                            {
-                                bool needOptionListDelay = false;
-                                using (var raFallback3 = _runtime.CaptureToRectArea())
-                                using (var tpBtn3 = raFallback3.Find(_assets.TeleportButtonRo))
-                                using (var mapClose3 = raFallback3.Find(RecognitionAssets.Get("QuickTeleport", "MapCloseButton", raFallback3)))
-                                using (var whiteClose3 = raFallback3.Find(_assets.MapCloseButtonWhiteRo))
-                                {
-                                    if (!tpBtn3.IsExist() && mapClose3.IsEmpty() && !whiteClose3.IsExist() && HasAnyMapChooseIcon(raFallback3))
-                                    {
-                                        needOptionListDelay = true;
-                                    }
-                                    else
-                                    {
-                                        await ClickTpPointFromUiAsync(raFallback3, targetTp, probe);
-                                    }
-                                }
-
-                                if (needOptionListDelay)
-                                {
-                                    await PreciseDelayHelper.DelayAsync(_runtime, _delays.OptionListPopupDelayMs, _ct);
-                                    using var raOptFallback3 = _runtime.CaptureToRectArea();
-                                    await ClickTpPointFromUiAsync(raOptFallback3, targetTp, probe);
-                                }
-                            }
-                        }
-                        else
-                        {
-                            throw new TpPointNotActivate("点击未命中传送点或弹出非传送面板");
-                        }
+                        throw new TpPointNotActivate("点击未命中传送点或弹出非传送面板");
                     }
                 }
             }
@@ -370,10 +367,7 @@ internal sealed class TeleportConfirmExecutor
 
         probe?.MarkActionCompleted();
 
-        using (probe?.MeasureStage("WaitForCompletion"))
-        {
-            await WaitForTeleportCompletionAsync(requireLoadingScreen);
-        }
+        await WaitForTeleportCompletionAsync(requireLoadingScreen);
     }
 
     private async Task DismissWhitePanelIfOpenAsync(bool knownWhiteCloseOpen = false)
@@ -430,8 +424,7 @@ internal sealed class TeleportConfirmExecutor
 
     public async Task ClickTpPointFromUiAsync(
         ImageRegion imageRegion,
-        GiTpPosition? targetTp = null,
-        TeleportProbeSession? probe = null)
+        GiTpPosition? targetTp = null)
     {
         using (var scaleRa = imageRegion.Find(_assets.MapScaleButtonRo))
         {
@@ -469,56 +462,53 @@ internal sealed class TeleportConfirmExecutor
         OptionCandidate? chosenCandidate = null;
         bool directTeleportConfirmed = false;
         double directBaseLum = baseLum;
-        using (probe?.MeasureStage("SecondarySelect"))
+        for (int attempt = 0; attempt < 3; attempt++)
         {
-            for (int attempt = 0; attempt < 3; attempt++)
+            _ct.ThrowIfCancellationRequested();
+            ImageRegion? ownedCapture = null;
+            try
             {
-                _ct.ThrowIfCancellationRequested();
-                ImageRegion? ownedCapture = null;
-                try
+                ImageRegion curRegion;
+                if (attempt == 0)
                 {
-                    ImageRegion curRegion;
-                    if (attempt == 0)
+                    curRegion = imageRegion;
+                }
+                else
+                {
+                    await PreciseDelayHelper.DelayAsync(_runtime, _delays.OptionListRetryDelayMs, _ct);
+                    ownedCapture = _runtime.CaptureToRectArea();
+                    curRegion = ownedCapture;
+                    directBaseLum = TeleportLoadingDetector.ComputeCenterLuminance(curRegion.SrcMat, _runtime.SystemInfo.ScaleTo1080PRatio);
+
+                    using var tpAppear = curRegion.Find(_assets.TeleportButtonRo);
+                    if (tpAppear.IsExist())
                     {
-                        curRegion = imageRegion;
-                    }
-                    else
-                    {
-                        await PreciseDelayHelper.DelayAsync(_runtime, _delays.OptionListRetryDelayMs, _ct);
-                        ownedCapture = _runtime.CaptureToRectArea();
-                        curRegion = ownedCapture;
-                        directBaseLum = TeleportLoadingDetector.ComputeCenterLuminance(curRegion.SrcMat, _runtime.SystemInfo.ScaleTo1080PRatio);
-
-                        using var tpAppear = curRegion.Find(_assets.TeleportButtonRo);
-                        if (tpAppear.IsExist())
-                        {
-                            directTeleportConfirmed = true;
-                            break;
-                        }
-
-                        using var mc = curRegion.Find(RecognitionAssets.Get("QuickTeleport", "MapCloseButton", curRegion));
-                        if (!mc.IsEmpty())
-                        {
-                            break;
-                        }
-
-                        using var wc = curRegion.Find(_assets.MapCloseButtonWhiteRo);
-                        if (wc.IsExist())
-                        {
-                            break;
-                        }
+                        directTeleportConfirmed = true;
+                        break;
                     }
 
-                    chosenCandidate = await TryClickMapChooseCandidateAsync(curRegion, targetTp);
-                    if (chosenCandidate is not null)
+                    using var mc = curRegion.Find(RecognitionAssets.Get("QuickTeleport", "MapCloseButton", curRegion));
+                    if (!mc.IsEmpty())
+                    {
+                        break;
+                    }
+
+                    using var wc = curRegion.Find(_assets.MapCloseButtonWhiteRo);
+                    if (wc.IsExist())
                     {
                         break;
                     }
                 }
-                finally
+
+                chosenCandidate = await TryClickMapChooseCandidateAsync(curRegion, targetTp);
+                if (chosenCandidate is not null)
                 {
-                    ownedCapture?.Dispose();
+                    break;
                 }
+            }
+            finally
+            {
+                ownedCapture?.Dispose();
             }
         }
 

@@ -67,7 +67,7 @@ public sealed class GeminiTeleportSettings
     /// <summary>允许拖动地图时鼠标超出游戏窗口（最高到当前显示器安全边界，窗口模式下可拉长单步跑道）。</summary>
     public bool AllowDragOutsideWindow { get; set; } = DefaultAllowDragOutsideWindow;
 
-    /// <summary>Debug 性能探测模式开关：记录每步耗时、路径对比与阻尼样本到 probe_metrics.jsonl。</summary>
+    /// <summary>Debug 日志模式开关：开启后在每次传送结束时于日志输出 [GeminiProbe] 耗时与路径摘要，不写入本地探测文件。</summary>
     public bool DebugProbeMode { get; set; } = DefaultDebugProbeMode;
 
     /// <summary>代价权重版本号：用于在版本升级时迁移旧默认代价权重至实测校准值。</summary>

@@ -22,10 +22,8 @@
    - **传送确认与恢复**：首次渐变检测和补按 `F` 都从按键时刻计时。跨层传送采用延长的面板超时，识别到「添加标记」时关闭弹层，边缘点击失手时可原位拖回居中后补点。
    - **两阶段低 CPU 落地等待**：触发常规传送后先静默等待 `1200 ms`（零截图消耗），再以 `200 ms` 固定间隔轻量轮询主界面。
 
-4. **内置 Debug 性能探测模式（Probe Mode）**
-   - 在插件设置页开启「Debug 性能探测模式」后，每次传送都会将各阶段精确毫秒数、候选路线代价、缩放误差、拖动阻尼样本记录到：
-     `User/PluginData/gemini_teleport/probe_metrics.jsonl`
-   - 并在日志输出一行 `[GeminiProbe]` 汇总；关闭后零额外磁盘写入开销。
+4. **内置 Debug 调试日志**
+   - 在插件设置页开启「Debug 日志输出」后，每次传送结束时会在日志输出一行 `[GeminiProbe]` 耗时与路径摘要，不执行任何探测文件写盘；关闭后不输出该摘要日志。
 
 ## 延时与拖图控制
 
@@ -39,5 +37,4 @@
 ## 配置与数据文件
 
 - 插件设置：`User/PluginData/gemini_teleport/settings.json`
-- 探测日志：`User/PluginData/gemini_teleport/probe_metrics.jsonl`
 - 可选用户白名单：`User/PluginData/gemini_teleport/special_adjacent_tp_points.json`

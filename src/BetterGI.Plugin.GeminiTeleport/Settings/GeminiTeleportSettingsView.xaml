@@ -178,8 +178,8 @@
                              IsChecked="{Binding AllowDragOutsideWindow, Mode=TwoWay}" />
         </Grid>
 
-        <!-- Debug 性能探测模式 -->
-        <ui:TextBlock Margin="0,14,0,4" FontTypography="BodyStrong" Text="Debug 与性能探测" />
+        <!-- Debug 日志 -->
+        <ui:TextBlock Margin="0,14,0,4" FontTypography="BodyStrong" Text="Debug 调试日志" />
 
         <Grid Style="{StaticResource ParameterRow}">
             <Grid.ColumnDefinitions>
@@ -187,8 +187,8 @@
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
             <StackPanel Margin="0,0,16,0" VerticalAlignment="Center">
-                <ui:TextBlock FontTypography="Body" Text="Debug 性能探测模式（Probe Mode）" />
-                <TextBlock Style="{StaticResource ParameterDescription}" Text="开启后记录每次传送的阶段耗时、候选路线代价、拖动阻尼与缩放样本并写入 User/PluginData/gemini_teleport/probe_metrics.jsonl；关闭后零额外写盘开销。" />
+                <ui:TextBlock FontTypography="Body" Text="Debug 日志输出" />
+                <TextBlock Style="{StaticResource ParameterDescription}" Text="开启后在每次传送结束时于日志输出一行 [GeminiProbe] 耗时与路径摘要，不写入本地探测文件；关闭后不输出该摘要日志。" />
             </StackPanel>
             <ui:ToggleSwitch Grid.Column="1"
                              VerticalAlignment="Center"

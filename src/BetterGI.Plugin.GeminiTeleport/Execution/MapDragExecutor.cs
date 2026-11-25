@@ -137,7 +137,6 @@ internal sealed class MapDragExecutor
         bool canDeadReckon = false,
         bool preferRectOnEnd = false)
     {
-        var sw = Stopwatch.StartNew();
         bool isTeyvatMap = string.Equals(mapName, MapTypes.Teyvat.ToString(), StringComparison.Ordinal);
         double effectiveZoom = TeleportClickSafeZone.GetEffectiveZoom(mapName, currentZoom);
 
@@ -356,7 +355,6 @@ internal sealed class MapDragExecutor
 
         if (blockedByPopup || midCheckZeroMove)
         {
-            sw.Stop();
             if (noMotionAfterDrag)
             {
                 _logger.LogWarning(
@@ -364,18 +362,7 @@ internal sealed class MapDragExecutor
                     startPt.X, startPt.Y);
             }
 
-            probe?.RecordDrag(
-                iteration,
-                dragDx1080,
-                dragDy1080,
-                dragLenPx * effectiveZoom / _tpConfig.MapScaleFactor,
-                0,
-                0,
-                1.0,
-                zeroMoveDetected: true,
-                runway.AvoidedIconCount,
-                steps,
-                sw.Elapsed.TotalMilliseconds);
+            probe?.RecordDrag();
 
             return new DragStepOutcome(
                 false,
@@ -400,19 +387,7 @@ internal sealed class MapDragExecutor
             double deadDy = predictedCenter.Y - currentCenter.Y;
             double deadDist = Math.Sqrt(deadDx * deadDx + deadDy * deadDy);
             double deadRatio = rawExpectedWorldDist > 1e-3 ? deadDist / rawExpectedWorldDist : 0;
-            sw.Stop();
-            probe?.RecordDrag(
-                iteration,
-                dragDx1080,
-                dragDy1080,
-                rawExpectedWorldDist,
-                deadDist,
-                deadRatio,
-                1.0,
-                zeroMoveDetected: false,
-                runway.AvoidedIconCount,
-                steps,
-                sw.Elapsed.TotalMilliseconds);
+            probe?.RecordDrag();
 
             return new DragStepOutcome(
                 true,
@@ -441,23 +416,11 @@ internal sealed class MapDragExecutor
                           || (rawExpectedWorldDist > 600 && ratio < 0.05 && actualWorldDist < 120);
         if (isZeroMove)
         {
-            sw.Stop();
             _logger.LogWarning(
                 "[GeminiDrag] 拖动未生效（实测位移 {Actual:0}, ratio={Ratio:0.000}, 期望 {Exp:0}），拉黑起点({SX:0},{SY:0})重选跑道",
                 actualWorldDist, ratio, rawExpectedWorldDist, startPt.X, startPt.Y);
 
-            probe?.RecordDrag(
-                iteration,
-                dragDx1080,
-                dragDy1080,
-                rawExpectedWorldDist,
-                actualWorldDist,
-                ratio,
-                cosine,
-                zeroMoveDetected: true,
-                runway.AvoidedIconCount,
-                steps,
-                sw.Elapsed.TotalMilliseconds);
+            probe?.RecordDrag();
 
             return new DragStepOutcome(
                 false,
@@ -484,19 +447,7 @@ internal sealed class MapDragExecutor
 
         if (isAnomaly)
         {
-            sw.Stop();
-            probe?.RecordDrag(
-                iteration,
-                dragDx1080,
-                dragDy1080,
-                rawExpectedWorldDist,
-                actualWorldDist,
-                ratio,
-                cosine,
-                zeroMoveDetected: false,
-                runway.AvoidedIconCount,
-                steps,
-                sw.Elapsed.TotalMilliseconds);
+            probe?.RecordDrag();
 
             throw new MapPositionNotRecognizedException(
                 $"拖动后定位坐标异常跳跃(dist={jumpFromPred:0}, ratio={ratio:0.00}, cos={cosine:0.00})");
@@ -520,19 +471,7 @@ internal sealed class MapDragExecutor
             }
         }
 
-        sw.Stop();
-        probe?.RecordDrag(
-            iteration,
-            dragDx1080,
-            dragDy1080,
-            rawExpectedWorldDist,
-            actualWorldDist,
-            ratio,
-            cosine,
-            zeroMoveDetected: false,
-            runway.AvoidedIconCount,
-            steps,
-            sw.Elapsed.TotalMilliseconds);
+        probe?.RecordDrag();
 
         return new DragStepOutcome(
             true,

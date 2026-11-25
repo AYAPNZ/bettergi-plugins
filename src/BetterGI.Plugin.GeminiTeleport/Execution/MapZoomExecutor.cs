@@ -120,8 +120,6 @@ internal sealed class MapZoomExecutor
         Func<double> measureZoom,
         TeleportProbeSession? probe)
     {
-        var sw = Stopwatch.StartNew();
-
         // 光标置于地图安全中心再滚动
         MoveTo1080P(960, 540);
         await PreciseDelayHelper.DelayAsync(_runtime, _delays.WheelPreScrollDelayMs, _ct);
@@ -157,8 +155,7 @@ internal sealed class MapZoomExecutor
             }
         }
 
-        sw.Stop();
-        probe?.RecordZoom("wheel", currentZoom, targetZoom, afterZoom, notches, sw.Elapsed.TotalMilliseconds);
+        probe?.RecordZoom("wheel");
         return afterZoom;
     }
 
@@ -168,7 +165,6 @@ internal sealed class MapZoomExecutor
         Func<double> measureZoom,
         TeleportProbeSession? probe = null)
     {
-        var sw = Stopwatch.StartNew();
         currentZoom = Math.Clamp(currentZoom, 1.0d, 6.0d);
         targetZoom = Math.Clamp(targetZoom, 1.0d, 6.0d);
         double bias = (targetZoom > 1.05d && targetZoom < 5.95d) ? CurrentSliderBiasZoom : 0.0d;
@@ -213,8 +209,7 @@ internal sealed class MapZoomExecutor
             }
         }
 
-        sw.Stop();
-        probe?.RecordZoom("slider", currentZoom, targetZoom, afterZoom, 0, sw.Elapsed.TotalMilliseconds);
+        probe?.RecordZoom("slider");
         return afterZoom;
     }
 

@@ -79,9 +79,6 @@ internal sealed class AreaSwitchExecutor
         double? knownZoomBefore = null,
         AreaSwitchKind switchKind = AreaSwitchKind.StandaloneOrRecovery)
     {
-        var sw = Stopwatch.StartNew();
-        double zoomBefore = knownZoomBefore ?? (probe is { Enabled: true } ? TryMeasureZoom(measureZoom, 0) : 0);
-
         double btnScale = _runtime.SystemInfo.ZoomOutMax1080PRatio;
         double openBtnX = _captureRect.Width - 80.0 * btnScale;
         double openBtnY = _captureRect.Height - 62.0 * btnScale;
@@ -198,20 +195,7 @@ internal sealed class AreaSwitchExecutor
             AreaSwitchKind.IndependentToTeyvat => TryMeasureZoom(measureZoom, IndependentToTeyvatResetZoom),
             _ => knownZoomBefore is > 0 ? knownZoomBefore.Value : measureZoom(),
         };
-        if (probe is { Enabled: true })
-        {
-            Point2f? expectedCenter = MapLazyAssets.Get().CountryPositions.TryGetValue(areaName, out var cp) && cp.Length >= 2
-                ? new Point2f((float)cp[0], (float)cp[1])
-                : null;
-            sw.Stop();
-            probe.RecordSwitchArea(
-                areaName,
-                knownZoomBefore ?? zoomBefore,
-                zoomAfter,
-                expectedCenter,
-                null,
-                sw.Elapsed.TotalMilliseconds);
-        }
+        probe?.RecordSwitchArea();
 
         return result with { ZoomAfter = zoomAfter };
     }
