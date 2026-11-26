@@ -32,8 +32,8 @@ internal static class DragRunwayPlanner
     private const double InteriorStartMinY1080 = 181.0;
     private const double InteriorStartMaxY1080 = 901.0;
 
-    private static readonly double[] GridXs = [200, 350, 500, 660, 810, 960, 1110, 1260, 1420, 1570, 1720];
-    private static readonly double[] GridYs = [185, 305, 425, 540, 660, 780, 900];
+    private static readonly double[] GridXs = [80, 180, 320, 480, 640, 800, 960, 1120, 1280, 1440, 1600, 1740, 1840];
+    private static readonly double[] GridYs = [70, 180, 300, 420, 540, 660, 780, 900, 1005];
 
     /// <summary>
     /// 纯数学投影：把当前视图内可见的传送点/神像/秘境坐标投影为 1080p 屏幕坐标，零截图开销。
@@ -108,7 +108,9 @@ internal static class DragRunwayPlanner
         double zoomOutMax1080PRatio = 1.0,
         double dpiAmplify = 1.0,
         bool allowRandomizeTopCandidates = true,
-        bool allowDragOutsideWindow = true)
+        bool allowDragOutsideWindow = true,
+        DynamicBigMapOcclusions? dynamicOcclusions = null,
+        bool useConservativeFallbackWhenNoOcclusions = false)
     {
         double dist = Math.Sqrt(intentDx1080 * intentDx1080 + intentDy1080 * intentDy1080);
         if (!double.IsFinite(dist) || dist < 1e-3)
@@ -118,6 +120,7 @@ internal static class DragRunwayPlanner
 
         double ux = intentDx1080 / dist;
         double uy = intentDy1080 / dist;
+        bool useConservativeInterior = useConservativeFallbackWhenNoOcclusions && dynamicOcclusions is null;
 
         // 外缘锚点在四角重合，候选池按坐标去重。
         var candidates = new HashSet<Point2d>(GridXs.Length * GridYs.Length + 50);
@@ -161,7 +164,8 @@ internal static class DragRunwayPlanner
 
         foreach (var cand in candidates)
         {
-            if (!IsSafeDragStart1080(cand.X, cand.Y, country, iconCenters1080P, failedStarts1080P))
+            if (!IsSafeDragStart1080(cand.X, cand.Y, country, iconCenters1080P, failedStarts1080P,
+                    dynamicOcclusions, useConservativeInterior))
             {
                 continue;
             }
@@ -191,7 +195,8 @@ internal static class DragRunwayPlanner
             foreach (var cand in candidates)
             {
                 if (IsInOuterEdgeSafeStrip1080(cand.X, cand.Y)
-                    || !IsSafeDragStart1080(cand.X, cand.Y, country, null, failedStarts1080P))
+                    || !IsSafeDragStart1080(cand.X, cand.Y, country, null, failedStarts1080P,
+                        dynamicOcclusions, useConservativeInterior))
                 {
                     continue;
                 }
@@ -340,20 +345,25 @@ internal static class DragRunwayPlanner
         double y,
         string? country,
         IReadOnlyList<Point2d>? iconCenters1080P,
-        IReadOnlyList<Point2d>? failedStarts1080P)
+        IReadOnlyList<Point2d>? failedStarts1080P,
+        DynamicBigMapOcclusions? dynamicOcclusions,
+        bool useConservativeInterior)
     {
         if (!IsInOuterEdgeSafeStrip1080(x, y))
         {
-            const double taskPanelMargin1080 = 22.0;
-            var taskPanel = TeleportClickSafeZone.DangerRects[0];
-            if (x < InteriorStartMinX1080 || x > InteriorStartMaxX1080
-                || y < InteriorStartMinY1080 || y > InteriorStartMaxY1080
-                || (x < taskPanel.X0 + taskPanel.W + taskPanelMargin1080
-                    && y < taskPanel.Y0 + taskPanel.H + taskPanelMargin1080)
-                || TeleportClickSafeZone.IsInDangerZone(x, y, 1.0, country))
+            if ((useConservativeInterior
+                    && (x < InteriorStartMinX1080 || x > InteriorStartMaxX1080
+                        || y < InteriorStartMinY1080 || y > InteriorStartMaxY1080))
+                || !TeleportClickSafeZone.IsSafelyClickable(x, y, 1.0, 45.0, 22.0, country, dynamicOcclusions))
             {
                 return false;
             }
+        }
+
+        if (BigMapDynamicOcclusionDetector.IsPointOccluded1080(x, y, dynamicOcclusions,
+                BigMapDynamicOcclusionDetector.DragIndicatorRadius1080))
+        {
+            return false;
         }
 
         if (iconCenters1080P is not null)

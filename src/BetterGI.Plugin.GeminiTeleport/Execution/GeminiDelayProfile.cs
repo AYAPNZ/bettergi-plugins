@@ -36,7 +36,7 @@ internal sealed class GeminiDelayProfile
     public int SliderZoomStableTimeoutShortMs => Interpolate(RecognitionDelayScale, 180, 210, 300);
     public int SliderZoomStableTimeoutLongMs => Interpolate(RecognitionDelayScale, 260, 300, 420);
     public int TeyvatDirectClickOrZoomReadyAfterClickMs => Interpolate(RecognitionDelayScale, 160, 190, 250);
-    public int TeyvatDragReadyAfterClickMs => Interpolate(RecognitionDelayScale, 475, 500, 560);
+    public int TeyvatDragReadyAfterClickMs => Interpolate(RecognitionDelayScale, 510, 535, 595);
     public int TeyvatPostDrawerCloseSettleMs => Interpolate(RecognitionDelayScale, 25, 30, 45);
     public int CrossMapDragOrZoomReadyAfterClickMs => Interpolate(RecognitionDelayScale, 200, 230, 300);
     public int CrossMapDirectClickOrLocateReadyAfterClickMs => Interpolate(RecognitionDelayScale, 450, 480, 580);

@@ -37,7 +37,8 @@ internal static class BigMapRegionMatcher
     /// <summary>
     /// 提瓦特全图 Lowe 比例检验中心定位（返回 256 尺度图像中心坐标，杜绝黑海/黑雾帧 1-NN 幻觉，失败返回 default）。
     /// </summary>
-    public static Point2f TryTeyvatFullKnnPosition(SceneBaseMap teyvat, Mat greyBigMapMat)
+    public static (Point2f Center, Rect Rect) TryTeyvatFullKnnPosition(
+        SceneBaseMap teyvat, Mat greyBigMapMat, bool includeRect = false)
     {
         if (teyvat is null || greyBigMapMat is null || greyBigMapMat.Empty())
         {
@@ -51,37 +52,25 @@ internal static class BigMapRegionMatcher
         }
 
         using var greyResized = ResizeHelper.Resize(greyBigMapMat, 1d / 4);
-        var pos = teyvat.SiftMatcher.KnnMatch(layer.TrainKeyPoints, layer.TrainDescriptors, greyResized);
-        return float.IsFinite(pos.X) && float.IsFinite(pos.Y) && !pos.IsEmpty() ? pos : default;
+        var match = MatchPosition(teyvat, layer.TrainKeyPoints, layer.TrainDescriptors, greyResized, includeRect);
+        return float.IsFinite(match.Center.X) && float.IsFinite(match.Center.Y) && !match.Center.IsEmpty() ? match : default;
     }
-
-    /// <summary>
-    /// 提瓦特局部区块中心定位（返回 256 尺度图像中心坐标；使用 KnnMatch Lowe 比例检验，必要时可启用局部 1-NN 兜底）。
-    /// </summary>
-    public static Point2f GetBigMapPositionInRange(
-        SceneBaseMap teyvat,
-        Mat greyBigMapMat,
-        Point2f genshinCenter,
-        double genshinRadius,
-        double currentZoom = 4.4,
-        bool allowOneNnFallback = false)
-        => GetBigMapPositionInRange(teyvat, greyBigMapMat, genshinCenter, genshinRadius, currentZoom, allowOneNnFallback, out _);
 
     /// <summary>
     /// 提瓦特局部区块中心定位（含是否命中 1-NN 兜底标记，供上层对单目 1-NN 施加更严格的漂移门控）。
     /// </summary>
-    public static Point2f GetBigMapPositionInRange(
+    public static (Point2f Center, Rect Rect) GetBigMapPositionInRange(
         SceneBaseMap teyvat,
         Mat greyBigMapMat,
         Point2f genshinCenter,
         double genshinRadius,
         double currentZoom,
         bool allowOneNnFallback,
-        out bool usedOneNn)
+        out bool usedOneNn,
+        bool includeRect = false)
     {
         usedOneNn = false;
-        double clampedZoom = double.IsFinite(currentZoom) ? Math.Clamp(currentZoom, 1.5, 6.0) : 4.4;
-        double fetchRadius = genshinRadius > 0 ? Math.Max(genshinRadius, 450.0 * clampedZoom) : 0;
+        double fetchRadius = genshinRadius > 0 ? Math.Max(genshinRadius, GetLocalPositionFetchRadius(teyvat, currentZoom)) : 0;
         if (!TryBuildTeyvatMergedBlock(teyvat, greyBigMapMat, genshinCenter, fetchRadius, out var merged, out _))
         {
             return default;
@@ -94,10 +83,10 @@ internal static class BigMapRegionMatcher
         }
 
         using var greyResized = ResizeHelper.Resize(greyBigMapMat, 1d / 4);
-        var pos = teyvat.SiftMatcher.KnnMatch(merged.KeyPointArray, mergedDescriptor, greyResized);
-        if (!pos.IsEmpty() || !allowOneNnFallback)
+        var match = MatchPosition(teyvat, merged.KeyPointArray, mergedDescriptor, greyResized, includeRect);
+        if (!match.Center.IsEmpty() || !allowOneNnFallback)
         {
-            return pos;
+            return match;
         }
 
         try
@@ -106,7 +95,7 @@ internal static class BigMapRegionMatcher
             if (float.IsFinite(oneNn.X) && float.IsFinite(oneNn.Y) && !oneNn.IsEmpty())
             {
                 usedOneNn = true;
-                return oneNn;
+                return (oneNn, default);
             }
 
             return default;
@@ -127,8 +116,7 @@ internal static class BigMapRegionMatcher
         double genshinRadius,
         double currentZoom)
     {
-        double clampedZoom = double.IsFinite(currentZoom) ? Math.Clamp(currentZoom, 1.5, 6.0) : 4.4;
-        double effectiveRadius = Math.Max(genshinRadius, 480.0 * clampedZoom);
+        double effectiveRadius = GetLocalRectRadius(teyvat, genshinRadius, currentZoom);
 
         if (!TryBuildTeyvatMergedBlock(teyvat, greyBigMapMat, genshinCenter, effectiveRadius, out var merged, out _))
         {
@@ -143,42 +131,25 @@ internal static class BigMapRegionMatcher
 
         using var greyResized = ResizeHelper.Resize(greyBigMapMat, 1d / 4);
         var rect256 = teyvat.SiftMatcher.KnnMatchRect(merged.KeyPointArray, mergedDescriptor, greyResized);
-        if (!IsRectGeometricallyValid(
-                rect256,
-                minWidth: 20,
-                minHeight: 12,
-                captureWidth: greyBigMapMat.Width,
-                captureHeight: greyBigMapMat.Height,
-                scaleTo2048: BigMapTeyvat256Layer.BigMap256ScaleTo2048,
-                scene: teyvat,
-                expectedCenterGenshin: genshinCenter,
-                maxCenterDistGenshin: effectiveRadius * 1.25,
-                minAspectRatio: 0.80,
-                maxAspectRatio: 1.25))
-        {
-            return default;
-        }
-
-        return rect256;
+        return IsLocalRectValid(rect256, teyvat, greyBigMapMat.Size(), genshinCenter, effectiveRadius, isTeyvat: true)
+            ? rect256
+            : default;
     }
 
     /// <summary>
     /// 非提瓦特独立地图局部中心定位（返回本图图像坐标；旧日之海仅走 0.5x 降采样快速通道，未命中直接交由其原生锚点构型处理）。
     /// </summary>
-    public static Point2f TryNonTeyvatLocalPosition(
+    public static (Point2f Center, Rect Rect) TryNonTeyvatLocalPosition(
         SceneBaseMap scene,
         Mat greyBigMapMat,
         Point2f priorGenshin,
         double radiusGenshin,
-        double currentZoom = 4.4)
+        double currentZoom,
+        bool includeRect = false)
     {
-        double clampedZoom = double.IsFinite(currentZoom) ? Math.Clamp(currentZoom, 1.5, 6.0) : 4.4;
-        double effectiveRadius = radiusGenshin > 0 ? Math.Max(radiusGenshin, 450.0 * clampedZoom) : 0;
-        if (scene is MoonCanonMap)
-        {
-            double effZoom = TeleportClickSafeZone.GetEffectiveZoom(MapTypes.MoonCanon.ToString(), clampedZoom);
-            effectiveRadius = Math.Max(radiusGenshin, 480.0 * effZoom);
-        }
+        double effectiveRadius = radiusGenshin > 0 || scene is MoonCanonMap
+            ? Math.Max(radiusGenshin, GetLocalPositionFetchRadius(scene, currentZoom))
+            : 0;
 
         if (!TryBuildNonTeyvatSubFeatures(scene, priorGenshin, effectiveRadius, minKeyPoints: 7, out var subKps, out var subDesc))
         {
@@ -192,6 +163,7 @@ internal static class BigMapRegionMatcher
                 subKps,
                 subDesc,
                 greyBigMapMat,
+                includeRect,
                 allowFullResFallback: scene is not SeaOfBygoneErasMap);
         }
     }
@@ -199,7 +171,8 @@ internal static class BigMapRegionMatcher
     /// <summary>
     /// 非提瓦特独立地图全图 Lowe 比例检验中心定位（优先 0.5x 降采样提速，使用 KnnMatch 替代宿主 1-NN，防止暗边误匹配反转）。
     /// </summary>
-    public static Point2f TryNonTeyvatFullKnnPosition(SceneBaseMap scene, Mat greyBigMapMat)
+    public static (Point2f Center, Rect Rect) TryNonTeyvatFullKnnPosition(
+        SceneBaseMap scene, Mat greyBigMapMat, bool includeRect = false)
     {
         if (scene is null
             || greyBigMapMat is null
@@ -220,6 +193,7 @@ internal static class BigMapRegionMatcher
             layer.TrainKeyPoints,
             layer.TrainDescriptors,
             greyBigMapMat,
+            includeRect,
             allowFullResFallback: scene is not SeaOfBygoneErasMap);
     }
 
@@ -261,11 +235,7 @@ internal static class BigMapRegionMatcher
         double radiusGenshin,
         double currentZoom)
     {
-        double clampedZoom = double.IsFinite(currentZoom) ? Math.Clamp(currentZoom, 1.5, 6.0) : 4.4;
-        double viewportRadius = scene is MoonCanonMap
-            ? 500.0 * TeleportClickSafeZone.GetEffectiveZoom(MapTypes.MoonCanon.ToString(), clampedZoom)
-            : 480.0 * clampedZoom;
-        double effectiveRadius = Math.Max(radiusGenshin, viewportRadius);
+        double effectiveRadius = GetLocalRectRadius(scene, radiusGenshin, currentZoom);
 
         if (!TryBuildNonTeyvatSubFeatures(scene, priorGenshin, effectiveRadius, minKeyPoints: 10, out var subKps, out var subDesc))
         {
@@ -279,40 +249,87 @@ internal static class BigMapRegionMatcher
                 subKps,
                 subDesc,
                 greyBigMapMat,
-                rect => IsRectGeometricallyValid(
-                    rect,
-                    minWidth: 40,
-                    minHeight: 25,
-                    captureWidth: greyBigMapMat.Width,
-                    captureHeight: greyBigMapMat.Height,
-                    scaleTo2048: 1,
-                    scene: scene,
-                    expectedCenterGenshin: priorGenshin,
-                    maxCenterDistGenshin: effectiveRadius * 1.25),
+                rect => IsLocalRectValid(rect, scene, greyBigMapMat.Size(), priorGenshin, effectiveRadius, isTeyvat: false),
                 allowFullResFallback: scene is not SeaOfBygoneErasMap);
         }
     }
 
-    private static Point2f MatchPositionWithDownscaleFallback(
+    internal static double GetLocalPositionFetchRadius(SceneBaseMap scene, double currentZoom)
+    {
+        double zoom = double.IsFinite(currentZoom) ? Math.Clamp(currentZoom, 1.5, 6.0) : 4.4;
+        return scene is MoonCanonMap
+            ? 480.0 * TeleportClickSafeZone.GetEffectiveZoom(MapTypes.MoonCanon.ToString(), zoom)
+            : 450.0 * zoom;
+    }
+
+    internal static double GetLocalRectRadius(SceneBaseMap scene, double radiusGenshin, double currentZoom)
+    {
+        double zoom = double.IsFinite(currentZoom) ? Math.Clamp(currentZoom, 1.5, 6.0) : 4.4;
+        double viewportRadius = scene is MoonCanonMap
+            ? 500.0 * TeleportClickSafeZone.GetEffectiveZoom(MapTypes.MoonCanon.ToString(), zoom)
+            : 480.0 * zoom;
+        return Math.Max(radiusGenshin, viewportRadius);
+    }
+
+    private static (Point2f Center, Rect Rect) MatchPositionWithDownscaleFallback(
         SceneBaseMap scene,
         KeyPoint[] kps,
         Mat desc,
         Mat greyBigMapMat,
+        bool includeRect,
         bool allowFullResFallback)
     {
         if (greyBigMapMat.Width > 1000)
         {
             using var halfGrey = ResizeHelper.Resize(greyBigMapMat, 0.5);
-            var fastPos = scene.SiftMatcher.KnnMatch(kps, desc, halfGrey);
-            if (!fastPos.IsEmpty())
+            var match = MatchPosition(scene, kps, desc, halfGrey, includeRect);
+            if (!match.Center.IsEmpty())
             {
-                return fastPos;
+                return match;
             }
         }
 
         return allowFullResFallback
-            ? scene.SiftMatcher.KnnMatch(kps, desc, greyBigMapMat)
+            ? MatchPosition(scene, kps, desc, greyBigMapMat, includeRect)
             : default;
+    }
+
+    private static (Point2f Center, Rect Rect) MatchPosition(
+        SceneBaseMap scene, KeyPoint[] kps, Mat desc, Mat query, bool includeRect)
+    {
+        return includeRect
+            ? GetViewportFromCorners(scene.SiftMatcher.KnnMatchCorners(kps, desc, query))
+            : (scene.SiftMatcher.KnnMatch(kps, desc, query), default);
+    }
+
+    internal static (Point2f Center, Rect Rect) GetViewportFromCorners(Point2f[] corners)
+    {
+        if (corners.Length != 4)
+        {
+            return default;
+        }
+
+        // 单应性保持直线相交。两条对角线的交点就是 KnnMatch 投影的原图中心。
+        var p0 = corners[0];
+        var p1 = corners[1];
+        double ax = (double)corners[2].X - p0.X;
+        double ay = (double)corners[2].Y - p0.Y;
+        double bx = (double)corners[3].X - p1.X;
+        double by = (double)corners[3].Y - p1.Y;
+        double dx = (double)p1.X - p0.X;
+        double dy = (double)p1.Y - p0.Y;
+        double determinant = ax * by - ay * bx;
+        double t = (dx * by - dy * bx) / determinant;
+        double u = (dx * ay - dy * ax) / determinant;
+        var center = new Point2f((float)(p0.X + t * ax), (float)(p0.Y + t * ay));
+        if (!float.IsFinite(center.X) || !float.IsFinite(center.Y))
+        {
+            return default;
+        }
+
+        // 跨越投影奇点时交点在对角线段之外，不能把四角外接框用于点击。
+        var rect = t is > 0 and < 1 && u is > 0 and < 1 ? Cv2.BoundingRect(corners) : default;
+        return (center, rect);
     }
 
     private static Rect MatchRectWithDownscaleFallback(
@@ -561,24 +578,27 @@ internal static class BigMapRegionMatcher
         return double.IsFinite(aspectRatio) && aspectRatio >= minAspectRatio && aspectRatio <= maxAspectRatio;
     }
 
-    private static bool IsRectGeometricallyValid(
+    internal static bool IsLocalRectValid(
         Rect rect,
-        int minWidth,
-        int minHeight,
-        int captureWidth,
-        int captureHeight,
-        int scaleTo2048,
         SceneBaseMap scene,
+        Size captureSize,
         Point2f expectedCenterGenshin,
-        double maxCenterDistGenshin,
-        double minAspectRatio = 0.65,
-        double maxAspectRatio = 1.45)
+        double effectiveRadius,
+        bool isTeyvat)
     {
-        if (!IsRectSizeAndAspectValid(rect, minWidth, minHeight, captureWidth, captureHeight, minAspectRatio, maxAspectRatio))
+        if (!IsRectSizeAndAspectValid(
+                rect,
+                minWidth: isTeyvat ? 20 : 40,
+                minHeight: isTeyvat ? 12 : 25,
+                captureSize.Width,
+                captureSize.Height,
+                minAspectRatio: isTeyvat ? 0.80 : 0.65,
+                maxAspectRatio: isTeyvat ? 1.25 : 1.45))
         {
             return false;
         }
 
+        int scaleTo2048 = isTeyvat ? BigMapTeyvat256Layer.BigMap256ScaleTo2048 : 1;
         var centerImg = new Point2f(
             (rect.X + rect.Width / 2f) * scaleTo2048,
             (rect.Y + rect.Height / 2f) * scaleTo2048);
@@ -591,6 +611,6 @@ internal static class BigMapRegionMatcher
         double dist = Math.Sqrt(
             Math.Pow(fg.X - expectedCenterGenshin.X, 2) +
             Math.Pow(fg.Y - expectedCenterGenshin.Y, 2));
-        return double.IsFinite(dist) && dist <= maxCenterDistGenshin;
+        return double.IsFinite(dist) && dist <= effectiveRadius * 1.25;
     }
 }

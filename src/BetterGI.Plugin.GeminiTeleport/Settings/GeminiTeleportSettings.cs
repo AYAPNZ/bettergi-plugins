@@ -8,7 +8,7 @@ namespace BetterGI.Plugin.GeminiTeleport;
 /// </summary>
 public sealed class GeminiTeleportSettings
 {
-    public const int CurrentCostModelVersion = 6;
+    public const int CurrentCostModelVersion = 7;
 
     public const double DefaultMaxZoomLevel = 6.0d;
     public const double DefaultMinZoomLevel = 1.0d;
@@ -23,7 +23,7 @@ public sealed class GeminiTeleportSettings
     public const int DefaultCompletionPollIntervalMilliseconds = 200;
     public const bool DefaultDebugProbeMode = true;
 
-    public const double DefaultCostSwitchAreaMs = 560d;
+    public const double DefaultCostSwitchAreaMs = 595d;
     public const double DefaultCostZoomSliderBaseMs = 280d;
     public const double DefaultCostZoomWheelBaseMs = 80d;
     public const double DefaultCostDragFixedMs = 215d;
@@ -126,7 +126,7 @@ public sealed class GeminiTeleportSettings
             DebugProbeMode = DebugProbeMode,
             CostModelVersion = CurrentCostModelVersion,
             CostSwitchAreaMs = needMigrate
-                ? MigrateLegacyDefaults(CostSwitchAreaMs, [615d, 580d], DefaultCostSwitchAreaMs, 50d, 5000d, DefaultCostSwitchAreaMs)
+                ? MigrateLegacyDefaults(CostSwitchAreaMs, [615d, 580d, 560d], DefaultCostSwitchAreaMs, 50d, 5000d, DefaultCostSwitchAreaMs)
                 : ClampFinite(CostSwitchAreaMs, 50d, 5000d, DefaultCostSwitchAreaMs),
             CostZoomSliderBaseMs = needMigrate
                 ? MigrateLegacyDefaults(CostZoomSliderBaseMs, [260d, 240d, 135d], DefaultCostZoomSliderBaseMs, 30d, 3000d, DefaultCostZoomSliderBaseMs)

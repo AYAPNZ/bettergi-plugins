@@ -22,7 +22,8 @@ internal readonly record struct DragLocateResult(
     bool Found,
     Point2f Center,
     bool UsedDeadReckon,
-    Rect VerifiedRect = default);
+    Rect VerifiedRect = default,
+    DynamicBigMapOcclusions? Occlusions = null);
 
 internal sealed record DragStepOutcome(
     bool Succeeded,
@@ -35,7 +36,8 @@ internal sealed record DragStepOutcome(
     double Cosine,
     Point2d Start1080P,
     bool UsedDeadReckon = false,
-    Rect VerifiedRect = default);
+    Rect VerifiedRect = default,
+    DynamicBigMapOcclusions? Occlusions = null);
 
 /// <summary>
 /// 大地图单段拖动执行器：
@@ -48,8 +50,8 @@ internal sealed class MapDragExecutor
 {
     internal const int MapSamplePointCount = 12;
     internal const double HighZoomThreshold = 5.2;
-    private const int MoveStepDivisorPx = 40;
-    private const int MaxMoveSteps = 60;
+    internal const int MoveStepDivisorPx = 40;
+    internal const int MaxMoveSteps = 40;
     private const int LongDragThresholdPx = 950;
 
     private const double DefaultLowZoomSlope = 0.94;
@@ -63,7 +65,7 @@ internal sealed class MapDragExecutor
     private static readonly Dictionary<string, double> MapSlopeRatios = new(StringComparer.Ordinal);
 
     private readonly GameRuntime _runtime;
-    private readonly TpConfig _tpConfig;
+    private readonly double _effectiveMapScaleFactor;
     private readonly GeminiTeleportSettings _settings;
     private readonly GeminiTeleportAssets _assets;
     private readonly string _mapMatchingMethod;
@@ -73,7 +75,7 @@ internal sealed class MapDragExecutor
 
     public MapDragExecutor(
         GameRuntime runtime,
-        TpConfig tpConfig,
+        double effectiveMapScaleFactor,
         GeminiTeleportSettings settings,
         GeminiDelayProfile delays,
         GeminiTeleportAssets assets,
@@ -82,7 +84,7 @@ internal sealed class MapDragExecutor
         CancellationToken ct)
     {
         _runtime = runtime;
-        _tpConfig = tpConfig;
+        _effectiveMapScaleFactor = effectiveMapScaleFactor;
         _settings = settings;
         _assets = assets;
         _mapMatchingMethod = mapMatchingMethod;
@@ -153,14 +155,15 @@ internal sealed class MapDragExecutor
         TeleportProbeSession? probe = null,
         Point2f? finalTargetWorld = null,
         bool canDeadReckon = false,
-        bool preferRectOnEnd = false)
+        bool preferRectOnEnd = false,
+        DynamicBigMapOcclusions? currentOcclusions = null)
     {
         bool isTeyvatMap = string.Equals(mapName, MapTypes.Teyvat.ToString(), StringComparison.Ordinal);
         double effectiveZoom = TeleportClickSafeZone.GetEffectiveZoom(mapName, currentZoom);
 
         // 1. 折算 1080p 屏幕位移，按仿射死区模型 compensatedLen = needLen / slope + deadzone 补偿起手静摩擦死区与滑动斜率
-        double needDx1080 = _tpConfig.MapScaleFactor * needWorldDx / effectiveZoom;
-        double needDy1080 = _tpConfig.MapScaleFactor * needWorldDy / effectiveZoom;
+        double needDx1080 = _effectiveMapScaleFactor * needWorldDx / effectiveZoom;
+        double needDy1080 = _effectiveMapScaleFactor * needWorldDy / effectiveZoom;
         double needLen1080 = Math.Sqrt(needDx1080 * needDx1080 + needDy1080 * needDy1080);
         var (slope, deadzonePx) = GetDragPhysics(mapName, currentZoom);
         double compensatedLen1080 = needLen1080 > 1e-3 ? needLen1080 / slope + deadzonePx : 0;
@@ -176,7 +179,7 @@ internal sealed class MapDragExecutor
                 sceneInfo.Points,
                 currentCenter,
                 currentZoom,
-                _tpConfig.MapScaleFactor,
+                _effectiveMapScaleFactor,
                 mapName);
         }
 
@@ -193,11 +196,14 @@ internal sealed class MapDragExecutor
             _runtime.SystemInfo.ZoomOutMax1080PRatio,
             dpiAmplify: 1.0,
             allowRandomizeTopCandidates: true,
-            allowDragOutsideWindow: _settings.AllowDragOutsideWindow);
+            allowDragOutsideWindow: _settings.AllowDragOutsideWindow,
+            dynamicOcclusions: TeleportClickSafeZone.IsStandard16By9(realRect.Width, realRect.Height) ? currentOcclusions : null,
+            useConservativeFallbackWhenNoOcclusions: true);
 
         if (!runway.Found)
         {
-            return new DragStepOutcome(false, true, false, currentCenter, 0, 0, 0, 1, new Point2d(960, 540));
+            return new DragStepOutcome(false, true, false, currentCenter, 0, 0, 0, 1, new Point2d(960, 540),
+                Occlusions: currentOcclusions);
         }
 
         double dragDx1080 = runway.ClampedDx1080;
@@ -208,8 +214,8 @@ internal sealed class MapDragExecutor
         var startPt = new Point2d(runway.StartX1080, runway.StartY1080);
 
         // 3. 按仿射物理模型预计算预期新中心与局部搜索先验半径
-        double rawExpectedWorldDx = dragDx1080 * effectiveZoom / _tpConfig.MapScaleFactor;
-        double rawExpectedWorldDy = dragDy1080 * effectiveZoom / _tpConfig.MapScaleFactor;
+        double rawExpectedWorldDx = dragDx1080 * effectiveZoom / _effectiveMapScaleFactor;
+        double rawExpectedWorldDy = dragDy1080 * effectiveZoom / _effectiveMapScaleFactor;
         double rawExpectedWorldDist = Math.Sqrt(rawExpectedWorldDx * rawExpectedWorldDx + rawExpectedWorldDy * rawExpectedWorldDy);
         double predActualPx = Math.Max(dragLenPx * 0.25, (dragLenPx - deadzonePx) * slope);
         double predScale = dragLenPx > 1e-3 ? Math.Min(1.05, predActualPx / dragLenPx) : 0.0;
@@ -227,6 +233,7 @@ internal sealed class MapDragExecutor
         bool usedDeadReckon = false;
         Point2f recognizedCenter = currentCenter;
         Rect verifiedRect = default;
+        DynamicBigMapOcclusions? settledOcclusions = null;
 
         int stepInterval = _delays.DragStepIntervalMs;
         int preHold = _delays.DragPreHoldMs;
@@ -334,8 +341,8 @@ internal sealed class MapDragExecutor
                     double remAfterPredPx = double.PositiveInfinity;
                     if (finalTargetWorld is Point2f ftTarget)
                     {
-                        double dx = (ftTarget.X - predictedCenter.X) * _tpConfig.MapScaleFactor / effectiveZoom;
-                        double dy = (ftTarget.Y - predictedCenter.Y) * _tpConfig.MapScaleFactor / effectiveZoom;
+                        double dx = (ftTarget.X - predictedCenter.X) * _effectiveMapScaleFactor / effectiveZoom;
+                        double dy = (ftTarget.Y - predictedCenter.Y) * _effectiveMapScaleFactor / effectiveZoom;
                         remAfterPredPx = Math.Sqrt(dx * dx + dy * dy);
                     }
 
@@ -396,6 +403,7 @@ internal sealed class MapDragExecutor
                     usedDeadReckon = locateResult.UsedDeadReckon;
                     recognizedCenter = usedDeadReckon ? predictedCenter : locateResult.Center;
                     verifiedRect = usedDeadReckon ? default : locateResult.VerifiedRect;
+                    settledOcclusions = locateResult.Occlusions;
 
                     double heldMs = Stopwatch.GetElapsedTime(dragEndTick).TotalMilliseconds;
                     int minBrakeMs = _delays.DragMinBrakeHoldMs;
@@ -431,7 +439,7 @@ internal sealed class MapDragExecutor
                 true,
                 blockedByPopup,
                 currentCenter,
-                dragLenPx * effectiveZoom / _tpConfig.MapScaleFactor,
+                dragLenPx * effectiveZoom / _effectiveMapScaleFactor,
                 0,
                 0,
                 1.0,
@@ -461,7 +469,8 @@ internal sealed class MapDragExecutor
                 deadRatio,
                 1.0,
                 startPt,
-                UsedDeadReckon: true);
+                UsedDeadReckon: true,
+                Occlusions: settledOcclusions);
         }
 
         // 5. 计算真实世界位移与方向余弦
@@ -493,7 +502,8 @@ internal sealed class MapDragExecutor
                 actualWorldDist,
                 ratio,
                 cosine,
-                startPt);
+                startPt,
+                Occlusions: settledOcclusions);
         }
 
         // 7. 异常跳变拦截（基于仿射预测中心比较，杜绝误判或 1-NN 幻觉）
@@ -519,7 +529,7 @@ internal sealed class MapDragExecutor
         var (effKey, defaultSlope, dzPx, minClamp, maxClamp) = GetPhysicsProfile(mapName, currentZoom);
         if (!string.IsNullOrEmpty(effKey) && dragLenPx >= dzPx + 120.0 && cosine >= 0.88)
         {
-            double actualPx = actualWorldDist * _tpConfig.MapScaleFactor / effectiveZoom;
+            double actualPx = actualWorldDist * _effectiveMapScaleFactor / effectiveZoom;
             double measuredSlope = actualPx / Math.Max(80.0, dragLenPx - dzPx);
             if (measuredSlope >= minClamp && measuredSlope <= maxClamp)
             {
@@ -558,7 +568,8 @@ internal sealed class MapDragExecutor
             cosine,
             startPt,
             UsedDeadReckon: false,
-            VerifiedRect: verifiedRect);
+            VerifiedRect: verifiedRect,
+            Occlusions: settledOcclusions);
     }
 
     private static double[] GenerateCosineStepWeights(int steps)
@@ -577,6 +588,26 @@ internal sealed class MapDragExecutor
         }
 
         return weights;
+    }
+
+    public DynamicBigMapOcclusions? CaptureCurrentOcclusions(int captureWidth, int captureHeight)
+    {
+        if (!TeleportClickSafeZone.IsStandard16By9(captureWidth, captureHeight))
+        {
+            return null;
+        }
+
+        try
+        {
+            using var frame = _runtime.CaptureToRectArea();
+            using var scaleButton = frame.Find(_assets.MapScaleButtonRo);
+            return scaleButton.IsExist() ? BigMapDynamicOcclusionDetector.DetectFrame(frame.SrcMat) : null;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogDebug("[GeminiDrag] 读取动态遮挡帧失败: {Msg}", ex.Message);
+            return null;
+        }
     }
 
     public (RECT CaptureRect, RECT? DragBoundsRect) GetCurrentWindowAndDragBounds()

@@ -49,7 +49,9 @@ internal sealed record PlanInput(
     RECT? DragBoundsRect = null,
     bool AllowDragOutsideWindow = true,
     double SecondarySelectMaxZoom = 0,
-    bool CanUseSecondarySelect = false);
+    bool CanUseSecondarySelect = false,
+    DynamicBigMapOcclusions? InitialOcclusions = null,
+    Point2f? KnownPlayerWorldPos = null);
 
 internal sealed record PlanCandidate(
     RouteStrategyKind Strategy,
@@ -268,6 +270,8 @@ internal static class TeleportPathPlanner
             input.MapScaleFactor,
             startZoom,
             input.TargetMapName);
+        var currentClickOcclusions = GetClickOcclusions(curClickX, curClickY, startZoom);
+        var clickZoomOcclusions = currentClickOcclusions;
 
         // 1. 原地直点（0 缩放、0 拖动）
         if (zoomAlreadyClickable
@@ -277,7 +281,8 @@ internal static class TeleportPathPlanner
                 1.0,
                 TeleportClickSafeZone.DirectClickScreenEdgeMargin,
                 TeleportClickSafeZone.DirectClickUiDangerMargin,
-                input.TargetCountry))
+                input.TargetCountry,
+                currentClickOcclusions))
         {
             sink.Add(new PlanCandidate(
                 WrapKind(RouteStrategyKind.DirectClick),
@@ -303,6 +308,7 @@ internal static class TeleportPathPlanner
                 input.MapScaleFactor,
                 targetZoom,
                 input.TargetMapName);
+            clickZoomOcclusions = GetClickOcclusions(zClickX, zClickY, targetZoom);
 
             if (TeleportClickSafeZone.IsSafelyClickable(
                     zClickX,
@@ -310,7 +316,8 @@ internal static class TeleportPathPlanner
                     1.0,
                     TeleportClickSafeZone.DirectClickScreenEdgeMargin,
                     TeleportClickSafeZone.DirectClickUiDangerMargin,
-                    input.TargetCountry))
+                    input.TargetCountry,
+                    clickZoomOcclusions))
             {
                 double zoomCost = EstimateZoomCostMs(startZoom, targetZoom, cp);
                 sink.Add(new PlanCandidate(
@@ -326,6 +333,28 @@ internal static class TeleportPathPlanner
             }
         }
 
+        DynamicBigMapOcclusions? GetClickOcclusions(double clickX, double clickY, double zoom)
+        {
+            if (!BigMapDynamicOcclusionDetector.NeedsDynamicCheck1080(clickX, clickY))
+            {
+                return null;
+            }
+
+            if (switchPrefixArea is null)
+            {
+                return input.InitialOcclusions;
+            }
+
+            if (input.KnownPlayerWorldPos is Point2f player
+                && BigMapDynamicOcclusionDetector.PredictOwnPlayerIndicator1080(
+                    player, startCenter, input.MapScaleFactor, zoom, input.TargetMapName) is { } indicator)
+            {
+                return new DynamicBigMapOcclusions([indicator], HasJoinWorldBanner: false);
+            }
+
+            return null;
+        }
+
         // 3. 保持当前缩放直接拖动 K 段（若 z0 > clickMaxZoom 则末尾补缩放到 clickMaxZoom）
         {
             double needPostZoom = !zoomAlreadyClickable && input.MapZoomEnabled ? 1 : 0;
@@ -337,7 +366,8 @@ internal static class TeleportPathPlanner
                 startCenter,
                 startZoom,
                 postZoomScale,
-                cp);
+                cp,
+                needPostZoom > 0 ? clickZoomOcclusions : currentClickOcclusions);
 
             double postZoomCost = needPostZoom > 0
                 ? EstimateZoomCostMs(startZoom, clickMaxZoom, cp)
@@ -372,7 +402,8 @@ internal static class TeleportPathPlanner
                     startCenter,
                     travelZoom,
                     postZoomScale: 1.0,
-                    cp);
+                    cp,
+                    clickZoomOcclusions);
                 double tailLocateCost = segments > 0 ? 0 : locateCost;
 
                 sink.Add(new PlanCandidate(
@@ -402,7 +433,8 @@ internal static class TeleportPathPlanner
                     startCenter,
                     travelZoom,
                     postZoomScale,
-                    cp);
+                    cp,
+                    clickZoomOcclusions);
                 double backZoomCost = EstimateZoomCostMs(travelZoom, clickMaxZoom, cp);
 
                 sink.Add(new PlanCandidate(
@@ -424,7 +456,8 @@ internal static class TeleportPathPlanner
         Point2f startCenter,
         double travelZoom,
         double postZoomScale,
-        CostModelParams cp)
+        CostModelParams cp,
+        DynamicBigMapOcclusions? dynamicOcclusions)
     {
         double effectiveZoom = TeleportClickSafeZone.GetEffectiveZoom(input.TargetMapName, travelZoom);
         double rawDx = input.MapScaleFactor * (input.TargetX - startCenter.X) / effectiveZoom;
@@ -440,7 +473,8 @@ internal static class TeleportPathPlanner
             rawDy,
             safeMarginPx: 90.0,
             country: input.TargetCountry,
-            postZoomScale: postZoomScale);
+            postZoomScale: postZoomScale,
+            dynamicOcclusions: dynamicOcclusions);
 
         double needDist = Math.Max(0, rawDist - safeOffset);
         if (needDist <= 5.0)
@@ -473,7 +507,12 @@ internal static class TeleportPathPlanner
         double dragFixedMs = Math.Max(40.0, cp.CostDragFixedMs + dragFixedDelta);
         double slopeScale = cp.CostDragMsPer100Px / GeminiTeleportSettings.DefaultCostDragMsPer100Px;
         double msPer100Px = (2.5 * d.DragStepIntervalMs + 5.0) * slopeScale;
-        double perSegMs = dragFixedMs + (avgSegPx / 100.0) * msPer100Px;
+        double effectiveSteps = Math.Clamp(
+            avgSegPx / MapDragExecutor.MoveStepDivisorPx,
+            3.0,
+            MapDragExecutor.MaxMoveSteps);
+        double effectivePxForStepCost = effectiveSteps * MapDragExecutor.MoveStepDivisorPx;
+        double perSegMs = dragFixedMs + (effectivePxForStepCost / 100.0) * msPer100Px;
         // 拆成多段短拖会产生额外的停稳/定位与回位换手开销；计入段间惩罚使规划器在一步可行时明确倾向单步长拖。
         double multiSegmentPenaltyMs = segments > 1 ? (segments - 1) * (cp.CostLocalLocateMs + 35.0) : 0;
         return (segments * perSegMs + multiSegmentPenaltyMs, segments);

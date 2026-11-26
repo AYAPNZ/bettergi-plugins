@@ -26,27 +26,28 @@ public static class TeleportClickSafeZone
 
     public const double ScreenWidth1080 = 1920;
     public const double ScreenHeight1080 = 1080;
+    public const double CalibratedMapScaleFactor = 2.3386d;
     public const double DefaultEarlyStopMargin = 40;
     public const double DirectClickScreenEdgeMargin = 25.0;
     public const double DirectClickUiDangerMargin = 8.0;
     public const double DragEarlyStopScreenEdgeMargin = 35.0;
     public const double DragEarlyStopUiDangerMargin = 18.0;
 
-    /// <summary>六个通用界面 UI 危险矩形（1080p 基准；左下扩大覆盖屏外玩家蓝箭头回归按钮 (142,956)）。</summary>
+    /// <summary>六个通用静态界面 UI 危险矩形（1080p 基准）。</summary>
     public static readonly DangerRect[] DangerRects =
     {
-        new DangerRect(0,    0,   400, 430),   // 左上：任务/派蒙栏
-        new DangerRect(930,  0,   990, 100),   // 右上：树脂显示
-        new DangerRect(1515, 929, 405, 151),   // 右下：切换地区菜单按钮
-        new DangerRect(0,    910, 195, 170),   // 左下：设置/图例按钮 + 屏外玩家方位返回箭头
-        new DangerRect(1780, 350, 140, 375),   // 右中：图层按钮竖条
-        new DangerRect(0,    0,   1920, 20),   // 顶部：顶边条
+        new DangerRect(8,    8,   392, 422),   // 左上：任务/派蒙栏
+        new DangerRect(930,  8,   982, 92),    // 右上：树脂显示
+        new DangerRect(8,    422, 65, 234),    // 左中：缩放滑块与加减按钮
+        new DangerRect(1780, 350, 132, 374),   // 右中：图层按钮竖条
+        new DangerRect(8,    975, 99, 97),     // 左下：设置与分层地图按钮
+        new DangerRect(1457, 975, 455, 97),    // 右下：地区、探索度与切区按钮
     };
 
     /// <summary>至冬地图底部额外覆盖层危险矩形。</summary>
     public static readonly DangerRect[] DangerRectsSnezhnaya =
     {
-        new DangerRect(797, 984, 330, 96),
+        new DangerRect(799, 984, 329, 88),
     };
 
     public static bool IsInDangerZone(double clickX, double clickY, double ratio, string? country = null)
@@ -79,11 +80,14 @@ public static class TeleportClickSafeZone
         => clickX >= 0 && clickX <= ScreenWidth1080 * ratio
            && clickY >= 0 && clickY <= ScreenHeight1080 * ratio;
 
-    public static bool IsClickable(double clickX, double clickY, double ratio, string? country = null)
-        => IsWithinScreen(clickX, clickY, ratio) && !IsInDangerZone(clickX, clickY, ratio, country);
+    public static bool IsClickable(
+        double clickX, double clickY, double ratio, string? country = null, DynamicBigMapOcclusions? dynamicOcclusions = null)
+        => IsWithinScreen(clickX, clickY, ratio) && !IsInDangerZone(clickX, clickY, ratio, country)
+            && !IsDynamicallyOccluded(clickX, clickY, ratio, dynamicOcclusions);
 
-    public static bool IsInDangerZoneWithMargin(double clickX, double clickY, double ratio, double margin, string? country = null)
-        => IsInDangerZoneWithMargins(clickX, clickY, ratio, margin, margin, country);
+    public static bool IsInDangerZoneWithMargin(
+        double clickX, double clickY, double ratio, double margin, string? country = null, DynamicBigMapOcclusions? dynamicOcclusions = null)
+        => IsInDangerZoneWithMargins(clickX, clickY, ratio, margin, margin, country, dynamicOcclusions);
 
     public static bool IsInDangerZoneWithMargins(
         double clickX,
@@ -91,7 +95,8 @@ public static class TeleportClickSafeZone
         double ratio,
         double screenEdgeMargin,
         double uiDangerMargin,
-        string? country = null)
+        string? country = null,
+        DynamicBigMapOcclusions? dynamicOcclusions = null)
     {
         if (clickX < screenEdgeMargin * ratio
             || clickY < screenEdgeMargin * ratio
@@ -122,11 +127,17 @@ public static class TeleportClickSafeZone
             }
         }
 
-        return false;
+        return IsDynamicallyOccluded(clickX, clickY, ratio, dynamicOcclusions);
     }
 
-    public static bool IsSafelyClickable(double clickX, double clickY, double ratio, double margin, string? country = null)
-        => !IsInDangerZoneWithMargin(clickX, clickY, ratio, margin, country);
+    private static bool IsDynamicallyOccluded(
+        double clickX, double clickY, double ratio, DynamicBigMapOcclusions? dynamicOcclusions)
+        => dynamicOcclusions is not null && dynamicOcclusions != DynamicBigMapOcclusions.Empty
+            && BigMapDynamicOcclusionDetector.IsPointOccluded1080(clickX / ratio, clickY / ratio, dynamicOcclusions);
+
+    public static bool IsSafelyClickable(
+        double clickX, double clickY, double ratio, double margin, string? country = null, DynamicBigMapOcclusions? dynamicOcclusions = null)
+        => !IsInDangerZoneWithMargin(clickX, clickY, ratio, margin, country, dynamicOcclusions);
 
     public static bool IsSafelyClickable(
         double clickX,
@@ -134,13 +145,17 @@ public static class TeleportClickSafeZone
         double ratio,
         double screenEdgeMargin,
         double uiDangerMargin,
-        string? country = null)
-        => !IsInDangerZoneWithMargins(clickX, clickY, ratio, screenEdgeMargin, uiDangerMargin, country);
+        string? country = null,
+        DynamicBigMapOcclusions? dynamicOcclusions = null)
+        => !IsInDangerZoneWithMargins(clickX, clickY, ratio, screenEdgeMargin, uiDangerMargin, country, dynamicOcclusions);
 
-    /// <summary>
-    /// 计算给定地图与缩放滑块读数对应的等效提瓦特缩放倍率：
-    /// 提瓦特为 1.0~6.0 线性；独立地图（渊下宫/旧日之海/空之神殿等）实际缩放跨度更窄，约为 0.55*z + 0.65。
-    /// </summary>
+    public static double ResolveCalibratedMapScaleFactor(double configuredScaleFactor)
+        => !double.IsFinite(configuredScaleFactor) || configuredScaleFactor <= 0
+            || Math.Abs(configuredScaleFactor - 2.361d) <= 0.01d
+            ? CalibratedMapScaleFactor
+            : configuredScaleFactor;
+
+    /// <summary>将缩放滑块读数换算为各地图实测的等效缩放倍率。</summary>
     public static double GetEffectiveZoom(string? mapName, double zoomLevel)
     {
         if (!double.IsFinite(zoomLevel) || zoomLevel <= 0)
@@ -156,10 +171,10 @@ public static class TeleportClickSafeZone
 
         if (string.Equals(mapName, MapTypes.MoonCanon.ToString(), StringComparison.Ordinal))
         {
-            return Math.Max(0.5, 1.611 * zoomLevel - 0.600);
+            return Math.Max(0.5, 1.6 * zoomLevel - 0.6);
         }
 
-        return 0.55 * zoomLevel + 0.65;
+        return 0.6 * zoomLevel + 0.4;
     }
 
     /// <summary>
@@ -178,6 +193,52 @@ public static class TeleportClickSafeZone
         double clickX = 960.0 - mapScaleFactor * (targetX - centerX) / effectiveZoom;
         double clickY = 540.0 - mapScaleFactor * (targetY - centerY) / effectiveZoom;
         return (clickX, clickY);
+    }
+
+    public static bool IsStandard16By9(int width, int height)
+        => width > 0 && height > 0 && Math.Abs((double)width / height - 16.0 / 9.0) <= 0.02;
+
+    public static bool TryComputeGeometricClick(
+        double targetX,
+        double targetY,
+        double centerX,
+        double centerY,
+        double mapScaleFactor,
+        double zoomLevel,
+        string? mapName,
+        int captureWidth,
+        int captureHeight,
+        double zoomOutMax1080PRatio,
+        string? country,
+        out double clickX,
+        out double clickY,
+        DynamicBigMapOcclusions? dynamicOcclusions = null)
+    {
+        clickX = clickY = 0;
+        if (!IsStandard16By9(captureWidth, captureHeight)
+            || !double.IsFinite(zoomLevel) || zoomLevel is < 1.0 or > 6.0
+            || !double.IsFinite(targetX) || !double.IsFinite(targetY)
+            || !double.IsFinite(centerX) || !double.IsFinite(centerY)
+            || !double.IsFinite(mapScaleFactor) || mapScaleFactor <= 0
+            || !double.IsFinite(zoomOutMax1080PRatio) || zoomOutMax1080PRatio <= 0)
+        {
+            return false;
+        }
+
+        var (x1080, y1080) = PredictScreenPoint1080(targetX, targetY, centerX, centerY, mapScaleFactor, zoomLevel, mapName);
+        double projectedX = x1080 * (captureWidth / ScreenWidth1080);
+        double projectedY = y1080 * (captureHeight / ScreenHeight1080);
+        if (!double.IsFinite(projectedX) || !double.IsFinite(projectedY)
+            || !IsSafelyClickable(projectedX, projectedY, zoomOutMax1080PRatio,
+                DirectClickScreenEdgeMargin, DirectClickUiDangerMargin, country)
+            || IsDynamicallyOccluded(x1080, y1080, 1.0, dynamicOcclusions))
+        {
+            return false;
+        }
+
+        clickX = projectedX;
+        clickY = projectedY;
+        return true;
     }
 
     public static bool ShouldEarlyStopClick(
@@ -210,7 +271,8 @@ public static class TeleportClickSafeZone
         double rawDyPx,
         double safeMarginPx = 90.0,
         string? country = null,
-        double postZoomScale = 1.0)
+        double postZoomScale = 1.0,
+        DynamicBigMapOcclusions? dynamicOcclusions = null)
     {
         double dist = Math.Sqrt(rawDxPx * rawDxPx + rawDyPx * rawDyPx);
         if (!double.IsFinite(dist) || dist <= 1e-6)
@@ -235,8 +297,8 @@ public static class TeleportClickSafeZone
             double sx2 = 960.0 - ux * (scaledD + 60.0 * zoomScale);
             double sy2 = 540.0 - uy * (scaledD + 60.0 * zoomScale);
 
-            if (!IsSafelyClickable(sx1, sy1, 1.0, safeMarginPx, country)
-                || !IsSafelyClickable(sx2, sy2, 1.0, Math.Max(45.0, safeMarginPx - 35.0), country))
+            if (!IsSafelyClickable(sx1, sy1, 1.0, safeMarginPx, country, dynamicOcclusions)
+                || !IsSafelyClickable(sx2, sy2, 1.0, Math.Max(45.0, safeMarginPx - 35.0), country, dynamicOcclusions))
             {
                 break;
             }

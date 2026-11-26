@@ -177,8 +177,10 @@ internal sealed class TeleportConfirmExecutor
         double clickX,
         double clickY,
         bool requireLoadingScreen,
+        Func<double, double, bool> isFallbackClickSafe,
         TeleportProbeSession? probe = null,
         GiTpPosition? targetTp = null,
+        bool prioritizeRecomputeOnMiss = false,
         Func<Task<(double ClickX, double ClickY)?>>? recenterAndRecomputeClickAsync = null)
     {
         await FastInputHelper.FastClickCaptureAsync(
@@ -236,11 +238,12 @@ internal sealed class TeleportConfirmExecutor
                 double clickX1080 = clickX * 1920.0 / Math.Max(1, _captureRect.Width);
                 double clickY1080 = clickY * 1080.0 / Math.Max(1, _captureRect.Height);
                 bool isNearEdge = clickX1080 < 420.0 || clickX1080 > 1500.0 || clickY1080 < 180.0 || clickY1080 > 900.0;
+                double fallbackY = Math.Max(1.0, clickY - 10.0 * _runtime.SystemInfo.ZoomOutMax1080PRatio);
+                bool useOffsetFallback = !isNearEdge && !prioritizeRecomputeOnMiss && isFallbackClickSafe(clickX, fallbackY);
                 bool confirmed = false;
 
-                if (!isNearEdge)
+                if (useOffsetFallback)
                 {
-                    double fallbackY = Math.Max(1.0, clickY - 10.0 * _runtime.SystemInfo.ZoomOutMax1080PRatio);
                     _logger.LogDebug("[GeminiConfirm] 精确中心点击未命中传送面板，关闭弹层后改点微偏上方(-10px)({X:0},{Y:0})", clickX, fallbackY);
                     await FastInputHelper.FastClickCaptureAsync(
                         _runtime,
@@ -305,8 +308,8 @@ internal sealed class TeleportConfirmExecutor
                 {
                     if (recenterAndRecomputeClickAsync is not null)
                     {
-                        _logger.LogDebug("[GeminiConfirm] 点击未命中({EdgeFlag})，尝试原位拖回屏幕中心重精定位后再点",
-                            isNearEdge ? "近屏幕边缘" : "已试-10px");
+                        _logger.LogDebug("[GeminiConfirm] 点击未命中({Reason})，尝试精定位补点",
+                            prioritizeRecomputeOnMiss ? "几何直点" : isNearEdge ? "近屏幕边缘" : useOffsetFallback ? "已试-10px" : "偏移点受遮挡");
                         await DismissWhitePanelIfOpenAsync();
                         var recentered = await recenterAndRecomputeClickAsync();
                         if (recentered is not (double rx, double ry))
