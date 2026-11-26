@@ -28,7 +28,7 @@ internal sealed class GeminiDelayProfile
     public int SwallowProbeMs => Interpolate(RecognitionDelayScale, 180, 220, 280);
     public int FadeFirstDelayMs => Interpolate(RecognitionDelayScale, 200, 220, 280);
     public int RepressGapMs => Interpolate(RecognitionDelayScale, 250, 280, 360);
-    public int UndergroundToGroundDelayMs => Interpolate(RecognitionDelayScale, 50, 80, 140);
+    public int UndergroundToGroundDelayMs => Interpolate(RecognitionDelayScale, 70, 100, 160);
     public int WheelSettleMs => Interpolate(RecognitionDelayScale, 55, 75, 130);
     public int SliderZoomMotionWaitMs => Interpolate(RecognitionDelayScale, 90, 110, 160);
     public int SliderZoomMinSettleShortMs => Interpolate(RecognitionDelayScale, 35, 45, 70);
@@ -64,6 +64,7 @@ internal sealed class GeminiDelayProfile
     public int DragStableTimeoutLongMs => Interpolate(RecognitionDelayScale, 320, 350, 500);
     public int DragMinSettleShortMs => Interpolate(RecognitionDelayScale, 25, 30, 45);
     public int DragMinSettleLongMs => Interpolate(RecognitionDelayScale, 65, 75, 110);
+    public int DragMinSettleHighZoomMs => Interpolate(RecognitionDelayScale, 95, 110, 150);
     public int EdgeZoomSettleMs => Interpolate(RecognitionDelayScale, 100, 115, 160);
     public int ReturnMainUiPostDelayMs => Interpolate(RecognitionDelayScale, 400, 450, 600);
     public int BigMapRenderToleranceBaseMs => Interpolate(RecognitionDelayScale, 1500, 1600, 2200);
@@ -121,9 +122,16 @@ internal sealed class GeminiDelayProfile
     public int GetSliderZoomStableTimeoutMs(bool isLargeZoom)
         => isLargeZoom ? SliderZoomStableTimeoutLongMs : SliderZoomStableTimeoutShortMs;
 
-    public int GetDragStableTimeoutMs(bool isLongDrag)
-        => isLongDrag ? DragStableTimeoutLongMs : DragStableTimeoutShortMs;
+    public int GetDragStableTimeoutMs(bool isLongDrag, bool isHighZoom = false)
+        => isLongDrag || isHighZoom ? DragStableTimeoutLongMs : DragStableTimeoutShortMs;
 
-    public int GetDragMinSettleMs(bool isLongDrag)
-        => isLongDrag ? DragMinSettleLongMs : DragMinSettleShortMs;
+    public int GetDragMinSettleMs(bool isLongDrag, bool isHighZoom = false)
+    {
+        if (isHighZoom)
+        {
+            return DragMinSettleHighZoomMs;
+        }
+
+        return isLongDrag ? DragMinSettleLongMs : DragMinSettleShortMs;
+    }
 }
