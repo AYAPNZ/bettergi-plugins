@@ -474,7 +474,9 @@ internal static class TeleportPathPlanner
         double slopeScale = cp.CostDragMsPer100Px / GeminiTeleportSettings.DefaultCostDragMsPer100Px;
         double msPer100Px = (2.5 * d.DragStepIntervalMs + 5.0) * slopeScale;
         double perSegMs = dragFixedMs + (avgSegPx / 100.0) * msPer100Px;
-        return (segments * perSegMs, segments);
+        // 拆成多段短拖会产生额外的停稳/定位与回位换手开销；计入段间惩罚使规划器在一步可行时明确倾向单步长拖。
+        double multiSegmentPenaltyMs = segments > 1 ? (segments - 1) * (cp.CostLocalLocateMs + 35.0) : 0;
+        return (segments * perSegMs + multiSegmentPenaltyMs, segments);
     }
 
     public static double EstimateZoomCostMs(double fromZoom, double toZoom, CostModelParams cp)

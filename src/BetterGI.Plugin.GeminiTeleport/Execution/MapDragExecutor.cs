@@ -48,7 +48,7 @@ internal sealed class MapDragExecutor
 {
     internal const int MapSamplePointCount = 12;
     private const int MoveStepDivisorPx = 40;
-    private const int MaxMoveSteps = 45;
+    private const int MaxMoveSteps = 60;
     private const int LongDragThresholdPx = 950;
 
     private const double DefaultLowZoomSlope = 0.94;
@@ -487,6 +487,18 @@ internal sealed class MapDragExecutor
         }
 
         probe?.RecordDrag();
+        _logger.LogDebug(
+            "[GeminiDrag] step={Iter} zoom={Zoom:0.00} start=({Sx:0},{Sy:0}) needPx={Need:0} dragPx={Drag:0}/{MaxR:0} actualW={ActW:0} ratio={Ratio:0.00} cos={Cos:0.00}",
+            iteration + 1,
+            currentZoom,
+            startPt.X,
+            startPt.Y,
+            needLen1080,
+            dragLenPx,
+            runway.MaxAvailableRunwayPx1080,
+            actualWorldDist,
+            ratio,
+            cosine);
 
         return new DragStepOutcome(
             true,

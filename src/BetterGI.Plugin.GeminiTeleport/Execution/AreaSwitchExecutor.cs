@@ -85,10 +85,12 @@ internal sealed class AreaSwitchExecutor
         bool resetIfAlreadySelected = false)
     {
         bool isMoonCanon = IsMoonCanonArea(areaName);
+        bool usedMondstadtSpringboard = false;
         await OpenAreaDrawerAsync();
         var hit = await FindDrawerAreaAsync(areaName, resetIfAlreadySelected && isMoonCanon);
         if (hit.Springboard is Rect mondstadt)
         {
+            usedMondstadtSpringboard = true;
             _logger.LogInformation("[GeminiSwitch] 霜月已选中，经蒙德重置地图中心");
             long springboardTick = await ClickDrawerAreaAsync(mondstadt, hit.Width, hit.Height, requireDrawerClosed: true);
             await EnsurePostSwitchReadyAsync(new AreaSwitchResult(0, springboardTick, AreaSwitchKind.IndependentToTeyvat),
@@ -125,20 +127,34 @@ internal sealed class AreaSwitchExecutor
         }
 
         await EnsurePostSwitchReadyAsync(result, requiredPostClickMs);
+        bool waitedMoonCanonLongAnim = false;
         if (isMoonCanon && !IsBigMapHudReady())
         {
+            waitedMoonCanonLongAnim = true;
             _logger.LogInformation("[GeminiSwitch] 等待霜月首次切换动画结束");
             await WaitForMoonCanonHudAsync();
             await waitMapStableAsync(_delays.AreaStandaloneStableTimeoutMs);
             result = result with { ClickDownTick = Stopwatch.GetTimestamp() };
         }
 
-        double zoomAfter = (isMoonCanon, switchKind) switch
+        double fallbackZoom = knownZoomBefore ?? IndependentToTeyvatResetZoom;
+        double zoomAfter = (switchKind, waitedMoonCanonLongAnim, usedMondstadtSpringboard) switch
         {
-            (true, _) or (_, AreaSwitchKind.StandaloneOrRecovery) => TryMeasureZoom(measureZoom, knownZoomBefore ?? IndependentToTeyvatResetZoom),
-            (_, AreaSwitchKind.IndependentToTeyvat) => TryMeasureZoom(measureZoom, IndependentToTeyvatResetZoom),
+            (AreaSwitchKind.IndependentToTeyvat, _, _) => IndependentToTeyvatResetZoom,
+            (_, true, _) => TryMeasureZoom(measureZoom, usedMondstadtSpringboard ? IndependentToTeyvatResetZoom : fallbackZoom),
+            (_, _, true) => IndependentToTeyvatResetZoom,
+            (AreaSwitchKind.StandaloneOrRecovery, _, _) => TryMeasureZoom(measureZoom, fallbackZoom),
             _ => knownZoomBefore is > 0 ? knownZoomBefore.Value : TryMeasureZoom(measureZoom, IndependentToTeyvatResetZoom),
         };
+        if (switchKind == AreaSwitchKind.IndependentToTeyvat
+            && knownZoomBefore is double prev
+            && Math.Abs(prev - zoomAfter) > 0.15)
+        {
+            _logger.LogDebug(
+                "[GeminiSwitch] 切回提瓦特时缩放从旧图读数 {Prev:0.00} 重置为 {Reset:0.00}",
+                prev, zoomAfter);
+        }
+
         probe?.RecordSwitchArea();
 
         return result with { ZoomAfter = zoomAfter };

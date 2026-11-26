@@ -611,8 +611,7 @@ public sealed class GeminiTpTask : ITpTask
 
             bool matchesTargetMap = bottomRight.Kind == BottomRightAreaKind.MatchedKnownArea
                                     && string.Equals(bottomRight.MapName, mapName, StringComparison.Ordinal);
-            bool willForceCrossMapSwitch = bottomRight.Kind == BottomRightAreaKind.OtherNonStandardArea
-                                           || (bottomRight.Kind == BottomRightAreaKind.MatchedKnownArea && !matchesTargetMap);
+            bool willForceCrossMapSwitch = WillForceCrossMapSwitch(bottomRight, mapName);
             bool returningToTeyvat = willForceCrossMapSwitch && isTeyvat;
             Point2f? areaPriorCenter = matchesTargetMap ? bottomRight.PriorCenter : null;
             double areaPriorRadius = matchesTargetMap ? bottomRight.PriorRadius : 0;
@@ -1165,6 +1164,7 @@ public sealed class GeminiTpTask : ITpTask
         int anomalyStreak = 0;
         int darkStreak = 0;
         int deadReckonStreak = 0;
+        bool zoomResyncedAfterScaleMismatch = false;
         Rect? verifiedRect = null;
         var finalTargetWorld = new Point2f((float)targetX, (float)targetY);
 
@@ -1200,19 +1200,66 @@ public sealed class GeminiTpTask : ITpTask
             double needWorldDx = targetX - currentCenter.X;
             double needWorldDy = targetY - currentCenter.Y;
 
-            // 全轮次对中长距离启用安全区边缘停靠偏移，避免二次逼近硬拖正中心引发过冲
-            if (iter <= 2 && rawDist1080 > 240)
+            // 按当前方向实测最大单步跑道自适应停靠偏移：
+            // 1) 首步若单步可轻松带到内圈(margin=165)，优先拉进舒适区防止擦边欠拖拆出第 2 段；
+            // 2) 首步若处于单步临界距离，改用紧凑偏移(margin=90)尽量压成一步长拖；
+            // 3) 补拖阶段只要单步够直拉中心就不再贴边试探，杜绝连续 2~3 次短拖。
+            if (rawDist1080 > 240)
             {
-                double safeMargin = iter == 0 ? 90.0 : 120.0;
-                double safeOffset = TeleportClickSafeZone.ComputeDragTargetOffset(
-                    rawDx1080,
-                    rawDy1080,
-                    safeMarginPx: safeMargin,
-                    country: country,
-                    postZoomScale: postZoomScale);
-                if (safeOffset > 40 && rawDist1080 - safeOffset >= 120)
+                var (realCapRect, dragBoundsRect) = _dragExecutor.GetCurrentWindowAndDragBounds();
+                var (dragSlope, dragDeadzone) = MapDragExecutor.GetDragPhysics(mapName, currentZoom);
+                double clampedSlope = Math.Clamp(dragSlope, 0.55, 1.15);
+                double physProbeScale = (rawDist1080 / clampedSlope + dragDeadzone) / rawDist1080;
+                var runwayProbe = DragRunwayPlanner.SelectBestDragRunway(
+                    rawDx1080 * physProbeScale,
+                    rawDy1080 * physProbeScale,
+                    country,
+                    iconCenters1080P: null,
+                    failedStarts1080P: failedStarts,
+                    realCaptureRect: realCapRect,
+                    dragBoundsRect: dragBoundsRect,
+                    zoomOutMax1080PRatio: _zoomOutMax1080PRatio,
+                    dpiAmplify: 1.0,
+                    allowRandomizeTopCandidates: false,
+                    allowDragOutsideWindow: _settings.AllowDragOutsideWindow);
+                double maxSingleRunwayPx = runwayProbe.Found ? runwayProbe.MaxAvailableRunwayPx1080 : 0;
+
+                bool FitsSingleDrag(double targetPx, double factor = 1.0)
+                    => maxSingleRunwayPx > 150
+                       && (targetPx / clampedSlope + dragDeadzone) <= maxSingleRunwayPx * factor;
+
+                double chosenOffset = 0;
+                if (iter == 0)
                 {
-                    double ratio = (rawDist1080 - safeOffset) / rawDist1080;
+                    double comfortOffset = TeleportClickSafeZone.ComputeDragTargetOffset(
+                        rawDx1080,
+                        rawDy1080,
+                        safeMarginPx: 165.0,
+                        country: country,
+                        postZoomScale: postZoomScale);
+                    double comfortNeed = Math.Max(120.0, rawDist1080 - comfortOffset);
+                    chosenOffset = FitsSingleDrag(comfortNeed, 0.96)
+                        ? comfortOffset
+                        : TeleportClickSafeZone.ComputeDragTargetOffset(
+                            rawDx1080,
+                            rawDy1080,
+                            safeMarginPx: 90.0,
+                            country: country,
+                            postZoomScale: postZoomScale);
+                }
+                else if (!FitsSingleDrag(rawDist1080, 0.96))
+                {
+                    chosenOffset = TeleportClickSafeZone.ComputeDragTargetOffset(
+                        rawDx1080,
+                        rawDy1080,
+                        safeMarginPx: 140.0,
+                        country: country,
+                        postZoomScale: postZoomScale);
+                }
+
+                if (chosenOffset > 40 && rawDist1080 - chosenOffset >= 120)
+                {
+                    double ratio = (rawDist1080 - chosenOffset) / rawDist1080;
                     needWorldDx *= ratio;
                     needWorldDy *= ratio;
                 }
@@ -1272,6 +1319,23 @@ public sealed class GeminiTpTask : ITpTask
                 deadReckonStreak = 0;
                 anomalyStreak = 0;
                 darkStreak = 0;
+
+                if (!zoomResyncedAfterScaleMismatch
+                    && outcome.Cosine >= 0.90
+                    && outcome.ExpectedWorldDist >= 150
+                    && (outcome.Ratio < 0.78 || outcome.Ratio > 1.28))
+                {
+                    zoomResyncedAfterScaleMismatch = true;
+                    double liveZoom = ReadCurrentZoomLevel(currentZoom);
+                    if (Math.Abs(liveZoom - currentZoom) > 0.15)
+                    {
+                        _logger.LogDebug(
+                            "[GeminiDrag] 拖动比例异常(ratio={Ratio:0.00},cos={Cos:0.00})，校正缩放 {Old:0.00}->{New:0.00}",
+                            outcome.Ratio, outcome.Cosine, currentZoom, liveZoom);
+                        currentZoom = liveZoom;
+                        effCurrentZoom = TeleportClickSafeZone.GetEffectiveZoom(mapName, currentZoom);
+                    }
+                }
 
                 if (outcome.VerifiedRect != default)
                 {
@@ -2915,6 +2979,12 @@ public sealed class GeminiTpTask : ITpTask
         }
     }
 
+    private static bool WillForceCrossMapSwitch(BottomRightAreaResult bottomRight, string? targetMapName)
+        => !string.IsNullOrEmpty(targetMapName)
+           && (bottomRight.Kind == BottomRightAreaKind.OtherNonStandardArea
+               || (bottomRight.Kind == BottomRightAreaKind.MatchedKnownArea
+                   && !string.Equals(bottomRight.MapName, targetMapName, StringComparison.Ordinal)));
+
     private async Task<(double Zoom, (Rect ButtonRect, int CapWidth, int CapHeight)? PendingGroundSwitch, BottomRightAreaResult BottomRightArea)>
         ReadZoomAndDetectUndergroundAsync(string? mapName = null)
     {
@@ -2925,14 +2995,13 @@ public sealed class GeminiTpTask : ITpTask
 
         bool InspectFrame(ImageRegion frame)
         {
-            if (!IsInBigMapUiViaAssets(frame))
+            if (!TryDetectBigMapAndZoomViaAssets(frame, out zoom))
             {
                 return false;
             }
 
-            zoom = TryGetBigMapZoomLevel(frame);
             bottomRight = BigMapBottomRightAreaReader.TryRead(frame, _cultureInfo, _logger);
-            if (IsBigMapUndergroundViaAssets(frame))
+            if (!WillForceCrossMapSwitch(bottomRight, mapName) && IsBigMapUndergroundViaAssets(frame))
             {
                 using var toGround = frame.Find(_assets.MapUndergroundToGroundButtonRo);
                 if (toGround.IsExist())
@@ -3108,6 +3177,33 @@ public sealed class GeminiTpTask : ITpTask
             throw new Exception("当前未处于大地图界面，不能读取缩放滑块");
         }
 
+        return GetBigMapScaleFromSlider(scaleRa);
+    }
+
+    private bool TryDetectBigMapAndZoomViaAssets(ImageRegion region, out double? zoomLevel)
+    {
+        zoomLevel = null;
+        using var scaleRa = region.Find(_assets.MapScaleButtonRo);
+        if (!scaleRa.IsExist())
+        {
+            return false;
+        }
+
+        try
+        {
+            double normalized = GetBigMapScaleFromSlider(scaleRa);
+            zoomLevel = (-5 * normalized) + 6;
+        }
+        catch (InvalidOperationException)
+        {
+            // 大地图已识别，缩放读数无效时由调用方回退。
+        }
+
+        return true;
+    }
+
+    private double GetBigMapScaleFromSlider(Region scaleRa)
+    {
         int start = _tpConfig.ZoomStartY;
         int end = _tpConfig.ZoomEndY;
         if (end <= start)

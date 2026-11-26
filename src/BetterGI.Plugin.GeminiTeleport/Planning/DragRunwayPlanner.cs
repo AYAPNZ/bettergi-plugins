@@ -21,18 +21,19 @@ internal readonly record struct DragRunwaySelection(
 /// </summary>
 internal static class DragRunwayPlanner
 {
-    private const double RunwayScreenMargin1080 = 55.0;
+    private const double RunwayScreenMargin1080 = 22.0;
     private const double IconAvoidRadius1080 = 45.0;
     private const double FailedStartAvoidRadius1080 = 55.0;
     private const double OuterEdgeSafeMinInset1080 = 4.0;
     private const double OuterEdgeSafeMaxInset1080 = 10.0;
     private const double OuterEdgeAnchorInset1080 = 6.0;
+    private const double InteriorStartMinX1080 = 195.0;
+    private const double InteriorStartMaxX1080 = 1724.0;
+    private const double InteriorStartMinY1080 = 181.0;
+    private const double InteriorStartMaxY1080 = 901.0;
 
-    /// <summary>缩放条所在左侧区域，常规拖动起点需避让。</summary>
-    private static readonly TeleportClickSafeZone.DangerRect ZoomSliderRect1080 = new(0, 430, 110, 260);
-
-    private static readonly double[] GridXs = [150, 260, 420, 620, 800, 960, 1120, 1300, 1500, 1680, 1770, 1840];
-    private static readonly double[] GridYs = [120, 220, 340, 460, 540, 640, 760, 880, 960, 1015];
+    private static readonly double[] GridXs = [200, 350, 500, 660, 810, 960, 1110, 1260, 1420, 1570, 1720];
+    private static readonly double[] GridYs = [185, 305, 425, 540, 660, 780, 900];
 
     /// <summary>
     /// 纯数学投影：把当前视图内可见的传送点/神像/秘境坐标投影为 1080p 屏幕坐标，零截图开销。
@@ -118,7 +119,7 @@ internal static class DragRunwayPlanner
         double ux = intentDx1080 / dist;
         double uy = intentDy1080 / dist;
 
-        // 网格、外缘和方向锚点可能重合，候选池按坐标去重。
+        // 外缘锚点在四角重合，候选池按坐标去重。
         var candidates = new HashSet<Point2d>(GridXs.Length * GridYs.Length + 50);
         foreach (double x in GridXs)
         {
@@ -154,26 +155,6 @@ internal static class DragRunwayPlanner
         foreach (double x in bottomXs)
         {
             candidates.Add(new Point2d(x, bottom));
-        }
-
-        double anchorX = ux > 0.1 ? 80 : ux < -0.1 ? 1840 : 960;
-        double anchorY = uy > 0.1 ? 80 : uy < -0.1 ? 1000 : 540;
-        candidates.Add(new Point2d(anchorX, anchorY));
-        candidates.Add(new Point2d(anchorX, 540));
-        candidates.Add(new Point2d(960, anchorY));
-        candidates.Add(new Point2d(anchorX < 960 ? 430 : 1480, anchorY));
-        if (uy > 0.1)
-        {
-            // 顶部任务栏(x<400)与树脂栏(x>930)之间的无遮挡缝隙，拉长纯垂直 +Y 跑道
-            candidates.Add(new Point2d(540, 68));
-            candidates.Add(new Point2d(680, 68));
-            candidates.Add(new Point2d(820, 68));
-        }
-        else if (uy < -0.1)
-        {
-            candidates.Add(new Point2d(680, 1015));
-            candidates.Add(new Point2d(960, 1015));
-            candidates.Add(new Point2d(1240, 1015));
         }
 
         var validStarts = new List<(Point2d Start, double MaxRunway, double Slack)>();
@@ -246,6 +227,17 @@ internal static class DragRunwayPlanner
                 return aCompletes ? -1 : 1;
             }
 
+            if (aCompletes)
+            {
+                // 同样能一步拖到位时，优先画布内安全起点，避开 6px 极边缘触发窗口边栏无响应。
+                bool aEdge = IsInOuterEdgeSafeStrip1080(a.Start.X, a.Start.Y);
+                bool bEdge = IsInOuterEdgeSafeStrip1080(b.Start.X, b.Start.Y);
+                if (aEdge != bEdge)
+                {
+                    return aEdge ? 1 : -1;
+                }
+            }
+
             return b.MaxRunway.CompareTo(a.MaxRunway);
         });
 
@@ -253,13 +245,15 @@ internal static class DragRunwayPlanner
             ? Math.Max(1, Math.Min(validStarts.Count, (int)Math.Ceiling(validStarts.Count * 0.15)))
             : 1;
 
-        // 只在同样能一次拖完（或无法一次拖完时仅取 >=95% 最长跑道的头部候选）的池子里随机微选，避免无端折损跑道长度
+        // 只在同样能一次拖完（或无法一次拖完时仅取 >=98% 最长跑道的头部候选）的池子里随机微选，避免无端折损跑道长度
         bool topCompletes = validStarts[0].Slack >= -1e-6;
-        double minRunwayForPool = validStarts[0].MaxRunway * 0.95;
+        bool topIsInterior = !IsInOuterEdgeSafeStrip1080(validStarts[0].Start.X, validStarts[0].Start.Y);
+        double minRunwayForPool = validStarts[0].MaxRunway * 0.98;
         int filteredPool = 1;
         for (int i = 1; i < pickPoolSize; i++)
         {
-            if (topCompletes && validStarts[i].Slack < 0)
+            if (topCompletes && (validStarts[i].Slack < 0
+                || (topIsInterior && IsInOuterEdgeSafeStrip1080(validStarts[i].Start.X, validStarts[i].Start.Y))))
             {
                 break;
             }
@@ -306,9 +300,10 @@ internal static class DragRunwayPlanner
 
         double slope = Math.Clamp(dragSlope, 0.55, 1.15);
         double dz = Math.Clamp(deadzonePx, 0.0, 120.0);
+        double physScale = (dist / slope + dz) / dist;
         var probe = SelectBestDragRunway(
-            needDx1080,
-            needDy1080,
+            needDx1080 * physScale,
+            needDy1080 * physScale,
             country,
             iconCenters1080P: null,
             failedStarts1080P: null,
@@ -322,7 +317,7 @@ internal static class DragRunwayPlanner
             ? probe.MaxAvailableRunwayPx1080
             : 850.0;
 
-        double maxEffectiveWorldPxPerDrag = Math.Max(200.0, (maxRunway * 0.93 - dz) * slope);
+        double maxEffectiveWorldPxPerDrag = Math.Max(200.0, (maxRunway * 0.98 - dz) * slope);
         int segments = Math.Max(1, (int)Math.Ceiling(dist / maxEffectiveWorldPxPerDrag));
         double totalPhysicalPx = dist / slope + segments * dz;
         return (segments, totalPhysicalPx / segments);
@@ -349,14 +344,13 @@ internal static class DragRunwayPlanner
     {
         if (!IsInOuterEdgeSafeStrip1080(x, y))
         {
-            if (!TeleportClickSafeZone.IsSafelyClickable(x, y, 1.0, screenEdgeMargin: 45.0, uiDangerMargin: 22.0, country))
-            {
-                return false;
-            }
-
-            // 避开左侧缩放滑块条
-            if (x >= ZoomSliderRect1080.X0 - 30 && x <= ZoomSliderRect1080.X0 + ZoomSliderRect1080.W + 30
-                && y >= ZoomSliderRect1080.Y0 - 30 && y <= ZoomSliderRect1080.Y0 + ZoomSliderRect1080.H + 30)
+            const double taskPanelMargin1080 = 22.0;
+            var taskPanel = TeleportClickSafeZone.DangerRects[0];
+            if (x < InteriorStartMinX1080 || x > InteriorStartMaxX1080
+                || y < InteriorStartMinY1080 || y > InteriorStartMaxY1080
+                || (x < taskPanel.X0 + taskPanel.W + taskPanelMargin1080
+                    && y < taskPanel.Y0 + taskPanel.H + taskPanelMargin1080)
+                || TeleportClickSafeZone.IsInDangerZone(x, y, 1.0, country))
             {
                 return false;
             }
