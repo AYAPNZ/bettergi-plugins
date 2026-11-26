@@ -19,6 +19,9 @@ internal sealed class TeleportProbeSession
 
     private string? _positionSource;
     private double? _miniMapElapsedMs;
+    private string? _initialAreaSummary;
+    private long _bigMapReadyTicks;
+    private long _locatedTicks;
     private string? _chosenStrategy;
     private double _chosenEstimatedMs;
     private List<string>? _zoomMethods;
@@ -36,6 +39,39 @@ internal sealed class TeleportProbeSession
         if (enabled)
         {
             _totalSw = Stopwatch.StartNew();
+        }
+    }
+
+    public void SetInitialAreaInfo(BottomRightAreaResult area)
+    {
+        if (!_enabled)
+        {
+            return;
+        }
+
+        string msTag = $"{area.ElapsedMs:0}ms";
+        _initialAreaSummary = area.Kind switch
+        {
+            BottomRightAreaKind.MatchedKnownArea => $"{area.AreaName}({area.MatchMode ?? "Ok"},{msTag})",
+            BottomRightAreaKind.OtherNonStandardArea => $"Other:{area.AreaName}({area.MatchMode ?? "Ok"},{msTag})",
+            _ when area.OcrPath == "SkipCulture" => "SkipCulture",
+            _ => $"Unknown[raw={area.RawText ?? ""},{area.OcrPath ?? "?"},{msTag}]",
+        };
+    }
+
+    public void MarkBigMapReady()
+    {
+        if (_enabled && _totalSw is not null)
+        {
+            _bigMapReadyTicks = _totalSw.ElapsedTicks;
+        }
+    }
+
+    public void MarkLocated()
+    {
+        if (_enabled && _totalSw is not null)
+        {
+            _locatedTicks = _totalSw.ElapsedTicks;
         }
     }
 
@@ -104,6 +140,12 @@ internal sealed class TeleportProbeSession
         }
 
         double totalMs = _totalSw.Elapsed.TotalMilliseconds;
+        double openMs = _bigMapReadyTicks > 0
+            ? _bigMapReadyTicks * 1000.0 / Stopwatch.Frequency
+            : 0;
+        double locateMs = _locatedTicks > 0 && _locatedTicks >= _bigMapReadyTicks
+            ? (_locatedTicks - _bigMapReadyTicks) * 1000.0 / Stopwatch.Frequency
+            : 0;
         double actionMs = _actionEndTicks > 0
             ? _actionEndTicks * 1000.0 / Stopwatch.Frequency
             : totalMs;
@@ -114,8 +156,11 @@ internal sealed class TeleportProbeSession
 
         string miniMs = _miniMapElapsedMs is double mm ? $"{mm:0}ms" : "-";
         _logger.LogInformation(
-            "[GeminiProbe] map={Map} pos={Pos}({MiniMs}) plan={Plan}(est={Est:0}ms) zoom={Zoom} drag={Drag} switch={Switch} action={Action:0}ms total={Total:0}ms ok={Ok}",
+            "[GeminiProbe] map={Map} area={Area} open={Open:0}ms locate={Locate:0}ms pos={Pos}({MiniMs}) plan={Plan}(est={Est:0}ms) zoom={Zoom} drag={Drag} switch={Switch} action={Action:0}ms total={Total:0}ms ok={Ok}",
             _mapName,
+            _initialAreaSummary ?? "-",
+            Math.Round(openMs, 1),
+            Math.Round(locateMs, 1),
             _positionSource ?? "Unknown",
             miniMs,
             _chosenStrategy ?? "None",

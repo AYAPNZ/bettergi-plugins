@@ -7,6 +7,7 @@ using Microsoft.Extensions.Logging;
 using OpenCvSharp;
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.Linq;
 using System.Text;
@@ -27,7 +28,10 @@ internal sealed record BottomRightAreaResult(
     string? MapName = null,
     string? Country = null,
     Point2f? PriorCenter = null,
-    double PriorRadius = 0)
+    double PriorRadius = 0,
+    double ElapsedMs = 0,
+    string? OcrPath = null,
+    string? MatchMode = null)
 {
     internal static BottomRightAreaResult Unknown { get; } = new(BottomRightAreaKind.Unknown);
 }
@@ -88,7 +92,7 @@ internal static class BigMapBottomRightAreaReader
             double maxY = points.Max(p => p.Point.Y);
             var priorCenter = new Point2f((float)((minX + maxX) * 0.5), (float)((minY + maxY) * 0.5));
             double halfSpan = Math.Max(maxX - minX, maxY - minY) * 0.5;
-            double priorRadius = Math.Clamp(halfSpan + 350.0, 500.0, 1800.0);
+            double priorRadius = Math.Clamp(halfSpan * 1.35 + 350.0, 600.0, 2000.0);
             string? country = points.Select(p => p.Point.Country).FirstOrDefault(c => !string.IsNullOrWhiteSpace(c));
             entries.Add(name, new AreaEntry(name, points[0].MapName, country, priorCenter, priorRadius));
         }
@@ -112,30 +116,47 @@ internal static class BigMapBottomRightAreaReader
     {
         if (!IsSimplifiedChinese(cultureInfo))
         {
-            return BottomRightAreaResult.Unknown;
+            return BottomRightAreaResult.Unknown with { OcrPath = "SkipCulture", MatchMode = "Skip" };
         }
 
+        var sw = Stopwatch.StartNew();
         try
         {
             using var inverted = Preprocess(ra.SrcMat, ra.Width, ra.Height);
             if (inverted is null)
             {
-                return BottomRightAreaResult.Unknown;
+                return BottomRightAreaResult.Unknown with
+                {
+                    ElapsedMs = sw.Elapsed.TotalMilliseconds,
+                    OcrPath = "EmptyCrop",
+                    MatchMode = "Empty",
+                };
             }
 
             var ocr = OcrFactory.Paddle;
+            string ocrPath = "RecOnly";
             string? rawText = ocr.OcrWithoutDetector(inverted);
             if (string.IsNullOrWhiteSpace(rawText))
             {
+                ocrPath = "DetFallback";
                 rawText = ocr.OcrResult(inverted).Text;
             }
 
-            return ResolveText(rawText, Index.Value);
+            return ResolveText(rawText, Index.Value) with
+            {
+                ElapsedMs = sw.Elapsed.TotalMilliseconds,
+                OcrPath = ocrPath,
+            };
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             logger.LogDebug(ex, "[GeminiLocate] 大地图右下角地区识别失败");
-            return BottomRightAreaResult.Unknown;
+            return BottomRightAreaResult.Unknown with
+            {
+                ElapsedMs = sw.Elapsed.TotalMilliseconds,
+                OcrPath = "Error",
+                MatchMode = "Error",
+            };
         }
     }
 
@@ -243,19 +264,19 @@ internal static class BigMapBottomRightAreaReader
     {
         if (string.IsNullOrWhiteSpace(rawText))
         {
-            return BottomRightAreaResult.Unknown;
+            return BottomRightAreaResult.Unknown with { RawText = rawText, MatchMode = "Empty" };
         }
 
         string trimmed = rawText.Trim();
         if (index.ByName.TryGetValue(trimmed, out var entry))
         {
-            return Matched(entry);
+            return Matched(entry, "Exact");
         }
 
         string normalized = NormalizeText(trimmed);
         if (index.ByNormalizedName.TryGetValue(normalized, out var exact) && exact.Length == 1)
         {
-            return Matched(exact[0]);
+            return Matched(exact[0], "Normalized");
         }
 
         // 清琼岛与提瓦特的清籁岛相差一字，已知尘歌壶洞天与奇域名称应优先于模糊匹配。
@@ -281,19 +302,23 @@ internal static class BigMapBottomRightAreaReader
 
             if (best is not null)
             {
-                return Matched(best);
+                return Matched(best, "Fuzzy");
             }
         }
 
         return normalized.Length is >= 2 and <= 16
                && normalized.All(c => c is >= '\u4E00' and <= '\u9FFF')
                && !GenericUiWords.Any(word => normalized.Contains(word, StringComparison.Ordinal))
-            ? new BottomRightAreaResult(BottomRightAreaKind.OtherNonStandardArea, rawText, normalized)
-            : BottomRightAreaResult.Unknown with { RawText = rawText };
+            ? new BottomRightAreaResult(
+                BottomRightAreaKind.OtherNonStandardArea,
+                rawText,
+                normalized,
+                MatchMode: isKnownNonStandardRealm ? "KnownRealm" : "NonStandardCn")
+            : BottomRightAreaResult.Unknown with { RawText = rawText, MatchMode = "Miss" };
 
-        BottomRightAreaResult Matched(AreaEntry match) =>
+        BottomRightAreaResult Matched(AreaEntry match, string matchMode) =>
             new(BottomRightAreaKind.MatchedKnownArea, rawText, match.AreaName, match.MapName,
-                match.Country, match.PriorCenter, match.PriorRadius);
+                match.Country, match.PriorCenter, match.PriorRadius, MatchMode: matchMode);
     }
 
     internal static string NormalizeText(string text)

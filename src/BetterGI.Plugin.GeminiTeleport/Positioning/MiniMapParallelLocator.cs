@@ -16,12 +16,13 @@ namespace BetterGI.Plugin.GeminiTeleport;
 internal sealed record MiniMapLocateResult(
     Point2f GenshinPos,
     bool NearEdge,
-    double ElapsedMs);
+    double ElapsedMs,
+    bool UsedGlobalMatch = false);
 
 /// <summary>
 /// L1 并行小地图定位器：
-/// 在按 M 打开大地图之前截取主界面小地图区域副本，在后台与按 M 开图动画并发执行局部先验模板匹配，
-/// 仅借助新鲜的宿主导航先验进行局部匹配，并过滤空白渐入帧。
+/// 在按 M 打开大地图之前截取主界面小地图区域副本，仅在有新鲜宿主导航先验时执行 ~15ms 局部模板匹配，
+/// 与开图动画并行（不走 ~1.3s 无先验全局模板匹配，避免阻塞开图；并过滤空白渐入帧）。
 /// </summary>
 internal static class MiniMapParallelLocator
 {
@@ -30,7 +31,7 @@ internal static class MiniMapParallelLocator
     private const double BlankMiniMapMinStdDev = 12.0d;
 
     /// <summary>
-    /// 启动前先检查当前帧状态：若已在大地图界面则标记并返回 null；若在主界面则截小地图后立刻起后台任务。
+    /// 启动前先检查当前帧状态：若已在大地图界面则标记并返回 null；若在主界面且存在新鲜导航先验则截小地图后立刻起后台任务。
     /// </summary>
     public static Task<MiniMapLocateResult?>? TryStartBeforeOpenMap(
         GameRuntime runtime,
@@ -147,7 +148,18 @@ internal static class MiniMapParallelLocator
 
         if (!task.IsCompleted && extraWaitBudgetMs > 0)
         {
-            await Task.WhenAny(task, Task.Delay(extraWaitBudgetMs, ct));
+            var delay = Task.Delay(extraWaitBudgetMs, ct);
+            if (await Task.WhenAny(task, delay) == delay)
+            {
+                try
+                {
+                    await delay;
+                }
+                catch (OperationCanceledException)
+                {
+                    // 取消只结束宽限等待，下面仍需等定位任务退出。
+                }
+            }
         }
 
         if (!task.IsCompleted)
