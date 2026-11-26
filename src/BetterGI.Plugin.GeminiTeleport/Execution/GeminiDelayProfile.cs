@@ -46,6 +46,7 @@ internal sealed class GeminiDelayProfile
     public int AreaDrawerCloseInitialDelayMs => Interpolate(RecognitionDelayScale, 85, 95, 125);
     public int AreaDrawerCloseTimeoutMs => Interpolate(RecognitionDelayScale, 450, 500, 700);
     public int AreaStandaloneStableTimeoutMs => Interpolate(RecognitionDelayScale, 350, 400, 550);
+    public int MoonCanonLongAnimTimeoutMs => Interpolate(RecognitionDelayScale, 6000, 7000, 9500);
     public int OptionListPopupDelayMs => Interpolate(RecognitionDelayScale, 250, 270, 350);
     public int OptionListRetryDelayMs => Interpolate(RecognitionDelayScale, 60, 70, 100);
     public int OptionListAppearTimeoutMs => Interpolate(RecognitionDelayScale, 1000, 1150, 1550);
@@ -53,6 +54,7 @@ internal sealed class GeminiDelayProfile
     public int BasePopupTimeoutMs => Interpolate(RecognitionDelayScale, 500, 600, 850);
     public int ExtendedPopupTimeoutMs => Interpolate(RecognitionDelayScale, 1150, 1300, 1750);
     public int LoadingConfirmTimeoutMs => Interpolate(RecognitionDelayScale, 4500, 5000, 6500);
+    public int LoadingScreenRequiredTimeoutMs => Interpolate(RecognitionDelayScale, 6000, 6600, 9000);
     public int UiConfirmRepressTimeoutMs => Interpolate(RecognitionDelayScale, 1800, 2000, 2600);
     public int NonTpDetectDelayMs => Interpolate(RecognitionDelayScale, 180, 200, 260);
     public int WhitePanelDismissDelayMs => Interpolate(RecognitionDelayScale, 210, 250, 330);
@@ -66,6 +68,7 @@ internal sealed class GeminiDelayProfile
     public int ReturnMainUiPostDelayMs => Interpolate(RecognitionDelayScale, 400, 450, 600);
     public int BigMapRenderToleranceBaseMs => Interpolate(RecognitionDelayScale, 1500, 1600, 2200);
     public int BigMapRenderToleranceRetryStepMs => Interpolate(RecognitionDelayScale, 200, 220, 300);
+    public int MoonCanonExtraBigMapRenderMs => Interpolate(RecognitionDelayScale, 4600, 5100, 6900);
     public int RetryOpenRenderWaitMs => Interpolate(RecognitionDelayScale, 1200, 1350, 1800);
     public int UnknownUiTryMapDelayMs => Interpolate(RecognitionDelayScale, 180, 200, 270);
     public int UnknownUiEscDelayMs => Interpolate(RecognitionDelayScale, 450, 500, 680);

@@ -154,6 +154,11 @@ public static class TeleportClickSafeZone
             return zoomLevel;
         }
 
+        if (string.Equals(mapName, MapTypes.MoonCanon.ToString(), StringComparison.Ordinal))
+        {
+            return Math.Max(0.5, 1.611 * zoomLevel - 0.600);
+        }
+
         return 0.55 * zoomLevel + 0.65;
     }
 
@@ -183,14 +188,15 @@ public static class TeleportClickSafeZone
         double mapScaleFactor,
         double currentZoomLevel,
         double margin,
-        string? country = null)
+        string? country = null,
+        string? mapName = null)
     {
         if (currentZoomLevel <= 0 || !double.IsFinite(currentZoomLevel))
         {
             return false;
         }
 
-        var (clickX, clickY) = PredictScreenPoint1080(x, y, centerX, centerY, mapScaleFactor, currentZoomLevel);
+        var (clickX, clickY) = PredictScreenPoint1080(x, y, centerX, centerY, mapScaleFactor, currentZoomLevel, mapName);
         return IsSafelyClickable(clickX, clickY, 1.0, margin, country);
     }
 

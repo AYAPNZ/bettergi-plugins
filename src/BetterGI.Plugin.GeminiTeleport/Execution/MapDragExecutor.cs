@@ -118,6 +118,21 @@ internal sealed class MapDragExecutor
                 : ("Teyvat", DefaultLowZoomSlope, DefaultLowZoomDeadzonePx, 0.78, 1.08);
         }
 
+        if (string.Equals(mapName, MapTypes.MoonCanon.ToString(), StringComparison.Ordinal))
+        {
+            if (zoomLevel < 1.5)
+            {
+                return ("MoonCanon:low", 1.00, 60.6, 0.80, 1.12);
+            }
+
+            if (zoomLevel < 4.9)
+            {
+                return ("MoonCanon:mid", 0.68, 60.6, 0.55, 0.85);
+            }
+
+            return ("MoonCanon:high", 0.73, 62.0, 0.58, 0.90);
+        }
+
         return (mapName, DefaultNonTeyvatSlope, DefaultNonTeyvatDeadzonePx, 0.65, 1.10);
     }
 

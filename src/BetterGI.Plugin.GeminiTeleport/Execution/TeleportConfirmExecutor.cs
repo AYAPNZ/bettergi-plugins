@@ -770,11 +770,12 @@ internal sealed class TeleportConfirmExecutor
     {
         if (requireLoadingScreen)
         {
-            bool seen = await WaitForLoadingScreenAsync(timeoutMs: 6000, intervalMs: 200);
+            int loadingTimeoutMs = _delays.LoadingScreenRequiredTimeoutMs;
+            bool seen = await WaitForLoadingScreenAsync(timeoutMs: loadingTimeoutMs, intervalMs: 200);
             if (!seen)
             {
                 _logger.LogWarning("[传送] 未观察到传送过渡页，疑似传送被打断");
-                throw new TeleportLoadingTimeoutException("阶段 1 在 6s 内未观察到传送过渡页");
+                throw new TeleportLoadingTimeoutException($"阶段 1 在 {loadingTimeoutMs / 1000.0:0.#}s 内未观察到传送过渡页");
             }
         }
         else

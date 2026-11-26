@@ -15,23 +15,19 @@ namespace BetterGI.Plugin.GeminiTeleport;
 
 internal sealed record MiniMapLocateResult(
     Point2f GenshinPos,
-    Point2f ImagePos,
-    bool UsedNavPrior,
-    double? NavCacheAgeMs,
     bool NearEdge,
     double ElapsedMs);
 
 /// <summary>
 /// L1 并行小地图定位器：
 /// 在按 M 打开大地图之前截取主界面小地图区域副本，在后台与按 M 开图动画并发执行局部先验模板匹配，
-/// 将原先开图后串行定位耗时掩盖到开图动画时间内（带空白渐入帧方差门控与落地半径校验，绝不走耗时全局匹配）。
+/// 仅借助新鲜的宿主导航先验进行局部匹配，并过滤空白渐入帧。
 /// </summary>
 internal static class MiniMapParallelLocator
 {
     private const double NavPriorMaxAgeMs = 10_000d;
     private const double EdgeMarginRatio = 0.08d;
     private const double BlankMiniMapMinStdDev = 12.0d;
-    private const double LastLandingMaxDriftGenshin = 65.0d;
 
     /// <summary>
     /// 启动前先检查当前帧状态：若已在大地图界面则标记并返回 null；若在主界面则截小地图后立刻起后台任务。
@@ -46,6 +42,8 @@ internal static class MiniMapParallelLocator
     {
         alreadyInBigMap = false;
         Mat? miniMapCopy = null;
+        Point2f navImg;
+        SceneBaseMapByTemplateMatch sceneMap;
 
         try
         {
@@ -57,11 +55,17 @@ internal static class MiniMapParallelLocator
                 return null;
             }
 
-            if (!Bv.IsInMainUi(ra))
+            if (!Bv.IsInMainUi(ra)
+                || !NavigationPositionCache.TryGetNavImagePrior(NavPriorMaxAgeMs, out navImg, out _)
+                || MapManager.GetMap(mapName, mapMatchingMethod) is not SceneBaseMapByTemplateMatch templateMap
+                || !IsPointWithinMapBounds(navImg, templateMap.MapSize)
+                || navImg.X <= 1
+                || navImg.Y <= 1)
             {
                 return null;
             }
 
+            sceneMap = templateMap;
             Rect miniRect = MapAssets.Get(ra).MimiMapRect;
             int x = Math.Clamp(miniRect.X, 0, Math.Max(0, ra.SrcMat.Cols - 1));
             int y = Math.Clamp(miniRect.Y, 0, Math.Max(0, ra.SrcMat.Rows - 1));
@@ -98,54 +102,8 @@ internal static class MiniMapParallelLocator
                         return null;
                     }
 
-                    var sceneMap = MapManager.GetMap(mapName, mapMatchingMethod);
-                    if (sceneMap is not SceneBaseMapByTemplateMatch)
-                    {
-                        return null;
-                    }
-
-                    bool usedNavPrior = false;
-                    double? navAgeMs = null;
-                    Point2f? usedLastLandingPrior = null;
-                    Point2f imgPos = default;
-
-                    // 先验 1：导航实时小地图广播先验（~30ms 局部模板匹配，校验实时小地图画面）
-                    if (NavigationPositionCache.TryGetNavImagePrior(NavPriorMaxAgeMs, out var navImg, out var ageMs)
-                        && sceneMap is SceneBaseMap sbNav
-                        && IsPointWithinMapBounds(navImg, sbNav.MapSize)
-                        && navImg.X > 1
-                        && navImg.Y > 1)
-                    {
-                        usedNavPrior = true;
-                        navAgeMs = ageMs;
-                        imgPos = sceneMap.GetMiniMapPosition(capturedMini, navImg.X, navImg.Y);
-                    }
-
-                    // 先验 2：同图上次传送落地坐标仅作局部模板搜索提示（不作 L0 盲信；严格校验偏移 ≤ 65u）
-                    if (imgPos == default
-                        && sceneMap is SceneBaseMap sbLanding
-                        && NavigationPositionCache.TryGetLastLandingGenshinPrior(mapName, out var lastLandingGenshin))
-                    {
-                        var landingImg = sbLanding.ConvertGenshinMapCoordinatesToImageCoordinates(lastLandingGenshin);
-                        if (float.IsFinite(landingImg.X)
-                            && float.IsFinite(landingImg.Y)
-                            && landingImg.X > 1
-                            && landingImg.Y > 1
-                            && IsPointWithinMapBounds(landingImg, sbLanding.MapSize))
-                        {
-                            usedNavPrior = false;
-                            navAgeMs = null;
-                            usedLastLandingPrior = lastLandingGenshin;
-                            imgPos = sceneMap.GetMiniMapPosition(capturedMini, landingImg.X, landingImg.Y);
-                        }
-                    }
-
-                    if (imgPos == default || !float.IsFinite(imgPos.X) || !float.IsFinite(imgPos.Y))
-                    {
-                        return null;
-                    }
-
-                    if (sceneMap is SceneBaseMap baseMap && !IsPointWithinMapBounds(imgPos, baseMap.MapSize))
+                    Point2f imgPos = sceneMap.GetMiniMapPosition(capturedMini, navImg.X, navImg.Y);
+                    if (!IsPointWithinMapBounds(imgPos, sceneMap.MapSize))
                     {
                         return null;
                     }
@@ -158,23 +116,9 @@ internal static class MiniMapParallelLocator
                         return null;
                     }
 
-                    if (usedLastLandingPrior is Point2f lp)
-                    {
-                        double dx = genshinPos.X - lp.X;
-                        double dy = genshinPos.Y - lp.Y;
-                        if (Math.Sqrt(dx * dx + dy * dy) > LastLandingMaxDriftGenshin)
-                        {
-                            return null;
-                        }
-                    }
-
-                    bool nearEdge = sceneMap is SceneBaseMap edgeMap && IsNearMapEdge(edgeMap, imgPos);
                     return new MiniMapLocateResult(
                         genshinPos,
-                        imgPos,
-                        usedNavPrior,
-                        navAgeMs,
-                        nearEdge,
+                        IsNearMapEdge(sceneMap, imgPos),
                         sw.Elapsed.TotalMilliseconds);
                 }
             }

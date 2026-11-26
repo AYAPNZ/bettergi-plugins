@@ -8,7 +8,7 @@ namespace BetterGI.Plugin.GeminiTeleport;
 /// </summary>
 public sealed class GeminiTeleportSettings
 {
-    public const int CurrentCostModelVersion = 5;
+    public const int CurrentCostModelVersion = 6;
 
     public const double DefaultMaxZoomLevel = 6.0d;
     public const double DefaultMinZoomLevel = 1.0d;
@@ -29,7 +29,7 @@ public sealed class GeminiTeleportSettings
     public const double DefaultCostDragFixedMs = 215d;
     public const double DefaultCostDragMsPer100Px = 10d;
     public const double DefaultCostLocalLocateMs = 55d;
-    public const double DefaultCostSecondarySelectMs = 260d;
+    public const double DefaultCostSecondarySelectMs = 595d;
 
     /// <summary>最大缩放等级（1.0~6.0，数值越大地图缩得越小）。</summary>
     public double MaxZoomLevel { get; set; } = DefaultMaxZoomLevel;
@@ -146,7 +146,7 @@ public sealed class GeminiTeleportSettings
             CostSecondarySelectMs = CostSecondarySelectMs <= 0
                 ? DefaultCostSecondarySelectMs
                 : needMigrate
-                    ? MigrateLegacyDefaults(CostSecondarySelectMs, [330d, 230d], DefaultCostSecondarySelectMs, 50d, 3000d, DefaultCostSecondarySelectMs)
+                    ? MigrateLegacyDefaults(CostSecondarySelectMs, [330d, 230d, 260d], DefaultCostSecondarySelectMs, 50d, 3000d, DefaultCostSecondarySelectMs)
                     : ClampFinite(CostSecondarySelectMs, 50d, 3000d, DefaultCostSecondarySelectMs),
         };
     }

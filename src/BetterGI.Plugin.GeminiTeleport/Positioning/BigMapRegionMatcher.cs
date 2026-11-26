@@ -174,6 +174,11 @@ internal static class BigMapRegionMatcher
     {
         double clampedZoom = double.IsFinite(currentZoom) ? Math.Clamp(currentZoom, 1.5, 6.0) : 4.4;
         double effectiveRadius = radiusGenshin > 0 ? Math.Max(radiusGenshin, 450.0 * clampedZoom) : 0;
+        if (scene is MoonCanonMap)
+        {
+            double effZoom = TeleportClickSafeZone.GetEffectiveZoom(MapTypes.MoonCanon.ToString(), clampedZoom);
+            effectiveRadius = Math.Max(radiusGenshin, 480.0 * effZoom);
+        }
 
         if (!TryBuildNonTeyvatSubFeatures(scene, priorGenshin, effectiveRadius, minKeyPoints: 7, out var subKps, out var subDesc))
         {
@@ -257,7 +262,10 @@ internal static class BigMapRegionMatcher
         double currentZoom)
     {
         double clampedZoom = double.IsFinite(currentZoom) ? Math.Clamp(currentZoom, 1.5, 6.0) : 4.4;
-        double effectiveRadius = Math.Max(radiusGenshin, 480.0 * clampedZoom);
+        double viewportRadius = scene is MoonCanonMap
+            ? 500.0 * TeleportClickSafeZone.GetEffectiveZoom(MapTypes.MoonCanon.ToString(), clampedZoom)
+            : 480.0 * clampedZoom;
+        double effectiveRadius = Math.Max(radiusGenshin, viewportRadius);
 
         if (!TryBuildNonTeyvatSubFeatures(scene, priorGenshin, effectiveRadius, minKeyPoints: 10, out var subKps, out var subDesc))
         {
@@ -511,9 +519,12 @@ internal static class BigMapRegionMatcher
             return false;
         }
 
-        if (isTeyvat && currentZoom is >= 1.0 and <= 6.0 && mapScaleFactor > 0 && zoomOutMax1080PRatio > 0)
+        if ((isTeyvat || scene is MoonCanonMap)
+            && currentZoom is >= 1.0 and <= 6.0 && mapScaleFactor > 0 && zoomOutMax1080PRatio > 0)
         {
-            double expectedWorldWidth = captureWidth / zoomOutMax1080PRatio * currentZoom / mapScaleFactor;
+            double effectiveZoom = TeleportClickSafeZone.GetEffectiveZoom(
+                isTeyvat ? MapTypes.Teyvat.ToString() : MapTypes.MoonCanon.ToString(), currentZoom);
+            double expectedWorldWidth = captureWidth / zoomOutMax1080PRatio * effectiveZoom / mapScaleFactor;
             if (converted.Width < expectedWorldWidth * 0.65 || converted.Width > expectedWorldWidth * 1.50)
             {
                 return false;

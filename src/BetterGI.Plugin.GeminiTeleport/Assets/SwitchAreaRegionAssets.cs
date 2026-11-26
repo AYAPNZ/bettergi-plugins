@@ -120,23 +120,26 @@ internal sealed class SwitchAreaRegionAssets
         => Cache.Get((pluginDirectory, new CaptureSize(captureWidth, captureHeight)));
 
     public Rect? MatchInAllCells(ImageRegion ra, string areaName)
+        => (MatchTemplate(ra, _byAreaName, areaName) ?? MatchTemplate(ra, _byAreaNameB, areaName))?.Rect;
+
+    public (Rect Rect, bool IsSelected)? MatchInAllCellsWithSelection(ImageRegion ra, string areaName)
     {
-        if (_byAreaName.TryGetValue(areaName, out var primary) && TryMatch(ra, primary) is { } hit1)
+        var primary = MatchTemplate(ra, _byAreaName, areaName);
+        var secondary = MatchTemplate(ra, _byAreaNameB, areaName);
+        if (secondary is { } selected && (primary is null || selected.Score > primary.Value.Score))
         {
-            return hit1;
+            return (selected.Rect, true);
         }
 
-        if (_byAreaNameB.TryGetValue(areaName, out var secondary) && TryMatch(ra, secondary) is { } hit2)
-        {
-            return hit2;
-        }
-
-        return null;
+        return primary is { } unselected ? (unselected.Rect, false) : null;
     }
 
-    private static Rect? TryMatch(ImageRegion ra, RecognitionObject? templateRo)
+    private static (Rect Rect, double Score)? MatchTemplate(
+        ImageRegion ra,
+        IReadOnlyDictionary<string, RecognitionObject> templates,
+        string areaName)
     {
-        if (templateRo == null)
+        if (!templates.TryGetValue(areaName, out var templateRo))
         {
             return null;
         }
@@ -145,7 +148,7 @@ internal sealed class SwitchAreaRegionAssets
         double score = hit.MatchScore ?? 0d;
         if (hit.IsExist() && score >= templateRo.Threshold)
         {
-            return new Rect(hit.X, hit.Y, hit.Width, hit.Height);
+            return (new Rect(hit.X, hit.Y, hit.Width, hit.Height), score);
         }
 
         return null;
