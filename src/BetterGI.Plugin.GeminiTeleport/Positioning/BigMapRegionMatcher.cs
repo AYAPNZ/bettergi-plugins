@@ -18,6 +18,74 @@ namespace BetterGI.Plugin.GeminiTeleport;
 /// </summary>
 internal static class BigMapRegionMatcher
 {
+    internal const int MinReliableTeyvatViewportKeyPoints = 260;
+    internal const int CriticalLowTeyvatViewportKeyPoints = 160;
+
+    public static bool TryCountTeyvatViewportKeyPoints(
+        SceneBaseMap? teyvat, Point2f centerGenshin, double zoomLevel, double mapScaleFactor, out int keyPointCount)
+    {
+        keyPointCount = 0;
+        if (teyvat is null || !float.IsFinite(centerGenshin.X) || !float.IsFinite(centerGenshin.Y)
+            || !(zoomLevel >= 1.0 && zoomLevel <= 6.0) || !double.IsFinite(mapScaleFactor) || mapScaleFactor <= 0)
+        {
+            return false;
+        }
+
+        try
+        {
+            var blocks = BigMapTeyvat256Layer.GetInstance(teyvat).SplitBlocks;
+            const int scaleTo2048 = BigMapTeyvat256Layer.BigMap256ScaleTo2048;
+            var mapSize = new Size(teyvat.MapSize.Width / scaleTo2048, teyvat.MapSize.Height / scaleTo2048);
+            var center = teyvat.ConvertGenshinMapCoordinatesToImageCoordinates(centerGenshin);
+            double imageScale = GetMapImageBlockWidthScale(teyvat);
+            if (blocks.Length == 0 || blocks[0].Length == 0 || imageScale <= 0
+                || !float.IsFinite(center.X) || !float.IsFinite(center.Y))
+            {
+                return false;
+            }
+
+            // 提瓦特的有效缩放即滑块档位。先按 1080p 视口求浮点边界，再用整数外接框选区块。
+            double worldPixelTo256 = zoomLevel * imageScale / scaleTo2048 / mapScaleFactor;
+            double left = center.X / scaleTo2048 - 960.0 * worldPixelTo256;
+            double right = center.X / scaleTo2048 + 960.0 * worldPixelTo256;
+            double top = center.Y / scaleTo2048 - 540.0 * worldPixelTo256;
+            double bottom = center.Y / scaleTo2048 + 540.0 * worldPixelTo256;
+            int x0 = (int)Math.Clamp(Math.Floor(left), 0, mapSize.Width);
+            int x1 = (int)Math.Clamp(Math.Ceiling(right), 0, mapSize.Width);
+            int y0 = (int)Math.Clamp(Math.Floor(top), 0, mapSize.Height);
+            int y1 = (int)Math.Clamp(Math.Ceiling(bottom), 0, mapSize.Height);
+            var (rowStart, rowEnd, colStart, colEnd) = KeyPointFeatureBlockHelper.GetCellRange(
+                mapSize, blocks.Length, blocks[0].Length, new Rect(x0, y0, x1 - x0, y1 - y0));
+
+            int count = 0;
+            for (int row = rowStart; row <= rowEnd; row++)
+            {
+                for (int col = colStart; col <= colEnd; col++)
+                {
+                    if (blocks[row][col] is not { } block)
+                    {
+                        continue;
+                    }
+
+                    foreach (var kp in block.KeyPointList)
+                    {
+                        if (kp.Pt.X >= left && kp.Pt.X <= right && kp.Pt.Y >= top && kp.Pt.Y <= bottom)
+                        {
+                            count++;
+                        }
+                    }
+                }
+            }
+
+            keyPointCount = count;
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     /// <summary>
     /// 通过坐标变换差分精确推算“图像坐标系相对原神 1024 坐标系的缩放比例”（提瓦特 = 2.0，其余 1024 块独立图 = 1.0）。
     /// </summary>

@@ -51,7 +51,8 @@ internal sealed record PlanInput(
     double SecondarySelectMaxZoom = 0,
     bool CanUseSecondarySelect = false,
     DynamicBigMapOcclusions? InitialOcclusions = null,
-    Point2f? KnownPlayerWorldPos = null);
+    Point2f? KnownPlayerWorldPos = null,
+    Func<Point2f, double, int?>? EstimateViewportKeyPoints = null);
 
 internal sealed record PlanCandidate(
     RouteStrategyKind Strategy,
@@ -476,6 +477,13 @@ internal static class TeleportPathPlanner
             postZoomScale: postZoomScale,
             dynamicOcclusions: dynamicOcclusions);
 
+        int? landingKeyPoints = null;
+        if (input.EstimateViewportKeyPoints is { } estimate)
+        {
+            (safeOffset, landingKeyPoints) = SelectDragLandingOffset(
+                startCenter, input.TargetX, input.TargetY, travelZoom, rawDist, safeOffset, estimate);
+        }
+
         double needDist = Math.Max(0, rawDist - safeOffset);
         if (needDist <= 5.0)
         {
@@ -515,7 +523,45 @@ internal static class TeleportPathPlanner
         double perSegMs = dragFixedMs + (effectivePxForStepCost / 100.0) * msPer100Px;
         // 拆成多段短拖会产生额外的停稳/定位与回位换手开销；计入段间惩罚使规划器在一步可行时明确倾向单步长拖。
         double multiSegmentPenaltyMs = segments > 1 ? (segments - 1) * (cp.CostLocalLocateMs + 35.0) : 0;
-        return (segments * perSegMs + multiSegmentPenaltyMs, segments);
+        double lowFeaturePenaltyMs = landingKeyPoints switch
+        {
+            < BigMapRegionMatcher.CriticalLowTeyvatViewportKeyPoints => 1200.0,
+            < BigMapRegionMatcher.MinReliableTeyvatViewportKeyPoints => 600.0,
+            _ => 0.0,
+        };
+        return (segments * perSegMs + multiSegmentPenaltyMs + lowFeaturePenaltyMs, segments);
+    }
+
+    internal static (double Offset, int? LandingKeyPoints) SelectDragLandingOffset(
+        Point2f startCenter, double targetX, double targetY, double zoom, double rawDist, double safeOffset,
+        Func<Point2f, double, int?> estimate)
+    {
+        int? CountAtOffset(double offset)
+        {
+            double stopRatio = offset / rawDist;
+            var landing = new Point2f(
+                (float)(targetX - (targetX - startCenter.X) * stopRatio),
+                (float)(targetY - (targetY - startCenter.Y) * stopRatio));
+            return estimate(landing, zoom);
+        }
+
+        int? landingKeyPoints = CountAtOffset(safeOffset);
+        if (safeOffset > 0 && landingKeyPoints is < BigMapRegionMatcher.MinReliableTeyvatViewportKeyPoints)
+        {
+            for (int divisor = 2; divisor <= 4; divisor *= 2)
+            {
+                double offset = safeOffset / divisor;
+                int? count = CountAtOffset(offset);
+                if (count is >= BigMapRegionMatcher.MinReliableTeyvatViewportKeyPoints)
+                {
+                    return (offset, count);
+                }
+            }
+
+            return (0, CountAtOffset(0));
+        }
+
+        return (safeOffset, landingKeyPoints);
     }
 
     public static double EstimateZoomCostMs(double fromZoom, double toZoom, CostModelParams cp)

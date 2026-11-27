@@ -44,10 +44,12 @@ internal static class MiniMapParallelLocator
         alreadyInBigMap = false;
         Mat? miniMapCopy = null;
         Point2f navImg;
+        double navAgeMs;
         SceneBaseMapByTemplateMatch sceneMap;
 
         try
         {
+            NavigationPositionCache.InvalidateIfRuntimeChanged(runtime);
             using var ra = runtime.CaptureToRectArea();
             using var scaleBtn = ra.Find(assets.MapScaleButtonRo);
             if (scaleBtn.IsExist())
@@ -57,7 +59,7 @@ internal static class MiniMapParallelLocator
             }
 
             if (!Bv.IsInMainUi(ra)
-                || !NavigationPositionCache.TryGetNavImagePrior(NavPriorMaxAgeMs, out navImg, out _)
+                || !NavigationPositionCache.TryGetNavImagePrior(NavPriorMaxAgeMs, out navImg, out navAgeMs)
                 || MapManager.GetMap(mapName, mapMatchingMethod) is not SceneBaseMapByTemplateMatch templateMap
                 || !IsPointWithinMapBounds(navImg, templateMap.MapSize)
                 || navImg.X <= 1
@@ -103,9 +105,17 @@ internal static class MiniMapParallelLocator
                         return null;
                     }
 
-                    Point2f imgPos = sceneMap.GetMiniMapPosition(capturedMini, navImg.X, navImg.Y);
+                    Point2f imgPos = sceneMap.GetMiniMapPosition(capturedMini, navImg.X, navImg.Y, rank: 0);
                     if (!IsPointWithinMapBounds(imgPos, sceneMap.MapSize))
                     {
+                        return null;
+                    }
+
+                    if (!IsLocalMatchDisplacementPlausible(navImg, imgPos, navAgeMs))
+                    {
+                        logger.LogDebug(
+                            "[GeminiLocate] L1 局部匹配位移过大，先验={Prior}、命中={Match}、缓存年龄={AgeMs:0}ms、位移上限={MaxJump:0}px",
+                            navImg, imgPos, navAgeMs, GetMaxLocalJumpImagePx(navAgeMs));
                         return null;
                     }
 
@@ -168,6 +178,17 @@ internal static class MiniMapParallelLocator
         }
 
         return await task;
+    }
+
+    internal static double GetMaxLocalJumpImagePx(double navAgeMs)
+        => Math.Clamp(120.0 + Math.Max(0.0, navAgeMs) * 0.02, 120.0, 240.0);
+
+    internal static bool IsLocalMatchDisplacementPlausible(Point2f navImg, Point2f matchedImg, double navAgeMs)
+    {
+        double dx = matchedImg.X - navImg.X;
+        double dy = matchedImg.Y - navImg.Y;
+        double dist = Math.Sqrt(dx * dx + dy * dy);
+        return double.IsFinite(dist) && dist <= GetMaxLocalJumpImagePx(navAgeMs);
     }
 
     private static bool IsPointWithinMapBounds(Point2f imgPos, Size mapSize)

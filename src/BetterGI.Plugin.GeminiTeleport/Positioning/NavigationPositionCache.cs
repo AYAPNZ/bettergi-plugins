@@ -16,6 +16,7 @@ internal static class NavigationPositionCache
 
     private static Point2f _navImagePos;
     private static DateTime _navTimestampUtc = DateTime.MinValue;
+    private static WeakReference<object>? _lastRuntime;
 
     static NavigationPositionCache()
     {
@@ -36,6 +37,42 @@ internal static class NavigationPositionCache
                 }
             }
         });
+    }
+
+    public static void Invalidate()
+    {
+        lock (NavLock)
+        {
+            _navImagePos = default;
+            _navTimestampUtc = DateTime.MinValue;
+        }
+    }
+
+    public static bool InvalidateIfRuntimeChanged(object? runtimeToken)
+    {
+        if (runtimeToken is null)
+        {
+            return false;
+        }
+
+        lock (NavLock)
+        {
+            if (_lastRuntime is null)
+            {
+                _lastRuntime = new WeakReference<object>(runtimeToken);
+                return false;
+            }
+
+            if (_lastRuntime.TryGetTarget(out var lastRuntime) && ReferenceEquals(lastRuntime, runtimeToken))
+            {
+                return false;
+            }
+
+            _navImagePos = default;
+            _navTimestampUtc = DateTime.MinValue;
+            _lastRuntime.SetTarget(runtimeToken);
+            return true;
+        }
     }
 
     /// <summary>

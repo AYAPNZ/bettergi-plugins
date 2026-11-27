@@ -4,7 +4,7 @@
 		<!-- 插件标识与名称，写入 plugin.json -->
 		<BgiPluginId>gemini_teleport</BgiPluginId>
 		<BgiPluginName>基米传送</BgiPluginName>
-		<Version>1.1.0</Version>
+		<Version>1.1.2</Version>
 		<Description>基于实机极限机制标定、耗时代价最短路规划、小地图并行定位、局部区块匹配与滚轮微调缩放的极速高稳大地图传送插件。</Description>
 		<!-- 插件设置界面使用 XAML -->
 		<UseWPF>true</UseWPF>

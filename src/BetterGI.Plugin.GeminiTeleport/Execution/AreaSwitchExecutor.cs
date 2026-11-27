@@ -128,11 +128,9 @@ internal sealed class AreaSwitchExecutor
 
         await EnsurePostSwitchReadyAsync(result, requiredPostClickMs);
         bool waitedMoonCanonLongAnim = false;
-        if (isMoonCanon && !IsBigMapHudReady())
+        if (isMoonCanon && await WaitForMoonCanonReadyIfNeededAsync())
         {
             waitedMoonCanonLongAnim = true;
-            _logger.LogInformation("[GeminiSwitch] 等待霜月首次切换动画结束");
-            await WaitForMoonCanonHudAsync();
             await waitMapStableAsync(_delays.AreaStandaloneStableTimeoutMs);
             result = result with { ClickDownTick = Stopwatch.GetTimestamp() };
         }
@@ -272,23 +270,104 @@ internal sealed class AreaSwitchExecutor
         return clickDownTick;
     }
 
-    private bool IsBigMapHudReady()
+    private bool IsBigMapHudReady(ImageRegion ra)
     {
-        using var ra = _runtime.CaptureToRectArea();
         using var scale = ra.Find(_assets.MapScaleButtonRo);
         using var close = ra.Find(_assets.MapCloseButtonWhiteRo);
         return scale.IsExist() && !close.IsExist();
     }
 
-    private async Task WaitForMoonCanonHudAsync()
+    private bool IsMoonCanonAreaReady(ImageRegion ra)
     {
+        if (!BigMapBottomRightAreaReader.IsSimplifiedChinese(_cultureInfo))
+        {
+            return true;
+        }
+
+        var area = BigMapBottomRightAreaReader.TryRead(ra, _cultureInfo, _logger);
+        return area.Kind == BottomRightAreaKind.MatchedKnownArea
+            && string.Equals(area.MapName, MapTypes.MoonCanon.ToString(), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// 切到霜月后连续做 3 次就绪检查（HUD + 右下角归属霜月，间隔 70ms），防止短暂闪现霜月名后立即被加载动画覆盖；
+    /// 任意一次未命中即进入长加载动画等待：一旦观测到 HUD 隐藏，后续退出等待仅用轻量缩放条 HUD 轮询（不再 OCR）。
+    /// </summary>
+    private async Task<bool> WaitForMoonCanonReadyIfNeededAsync()
+    {
+        const int entryConfirmPolls = 3;
+        const int entryPollIntervalMs = 70;
+
+        for (int i = 0; i < entryConfirmPolls; i++)
+        {
+            if (i > 0)
+            {
+                await PreciseDelayHelper.DelayAsync(_runtime, entryPollIntervalMs, _ct);
+            }
+
+            bool hudReady;
+            bool areaReady;
+            using (var ra = _runtime.CaptureToRectArea())
+            {
+                hudReady = IsBigMapHudReady(ra);
+                areaReady = hudReady && IsMoonCanonAreaReady(ra);
+            }
+
+            if (!hudReady || !areaReady)
+            {
+                _logger.LogInformation(
+                    "[GeminiSwitch] 检测到霜月未稳定就绪（第 {Poll}/{Total} 次, hud={Hud}），等待首次切换长加载动画结束",
+                    i + 1, entryConfirmPolls, hudReady);
+                await WaitForMoonCanonAnimationEndAsync(sawHudHidden: !hudReady);
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private async Task WaitForMoonCanonAnimationEndAsync(bool sawHudHidden)
+    {
+        const int pollIntervalMs = 50;
+        const int hudReappearConsecutive = 2;
+        const int delayedAreaConsecutive = 3;
+
         long deadline = Environment.TickCount64 + _delays.MoonCanonLongAnimTimeoutMs;
+        int consecutiveReady = 0;
         while (Environment.TickCount64 < deadline)
         {
-            await PreciseDelayHelper.DelayAsync(_runtime, 50, _ct);
-            if (IsBigMapHudReady())
+            await PreciseDelayHelper.DelayAsync(_runtime, pollIntervalMs, _ct);
+            using var ra = _runtime.CaptureToRectArea();
+            if (!IsBigMapHudReady(ra))
             {
-                return;
+                sawHudHidden = true;
+                consecutiveReady = 0;
+                continue;
+            }
+
+            // 动画确实已隐藏过 HUD 后，仅靠轻量缩放条 HUD 连续复现即可判定动画结束，无需再跑 OCR。
+            if (sawHudHidden)
+            {
+                if (++consecutiveReady >= hudReappearConsecutive)
+                {
+                    return;
+                }
+
+                continue;
+            }
+
+            // 尚未观测到 HUD 隐藏（如旧区“苍晶区”仍在淡出，或非首次切换右下角文字延迟刷新）：
+            // 不能仅凭旧 HUD 提前退出，需等到 HUD 真正隐藏或连续 3 次确认已切至霜月。
+            if (IsMoonCanonAreaReady(ra))
+            {
+                if (++consecutiveReady >= delayedAreaConsecutive)
+                {
+                    return;
+                }
+            }
+            else
+            {
+                consecutiveReady = 0;
             }
         }
 

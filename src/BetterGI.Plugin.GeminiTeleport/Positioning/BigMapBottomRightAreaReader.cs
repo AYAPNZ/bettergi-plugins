@@ -236,6 +236,252 @@ internal static class BigMapBottomRightAreaReader
         return padded.Clone();
     }
 
+    // The caller owns the returned OCR input.
+    internal static Mat? PreprocessOptionRowText(Mat frame, Rect rowRect)
+    {
+        Rect roi = rowRect & new Rect(0, 0, frame.Cols, frame.Rows);
+        if (roi.Width <= 0 || roi.Height <= 0)
+        {
+            return null;
+        }
+
+        using var crop = new Mat(frame, roi);
+        using var converted = new Mat();
+        if (GetOptionBgr(crop, converted) is not { } bgr)
+        {
+            return null;
+        }
+
+        using var ink = new Mat(roi.Height, roi.Width, MatType.CV_8UC3);
+        var columns = new byte[roi.Width];
+        WriteOptionInk(bgr, ink, minBrightness: 166, maxDistance: 80.0, columns);
+        if (ProjectTextLeftToRight(columns) is not { } bounds)
+        {
+            return null;
+        }
+
+        using var text = new Mat(ink, new Rect(bounds.Left, 0, bounds.Right - bounds.Left, roi.Height));
+        using var padded = new Mat();
+        Cv2.CopyMakeBorder(text, padded, 4, 4, 4, 4, BorderTypes.Isolated, Scalar.All(0));
+        Cv2.BitwiseNot(padded, padded);
+        return padded.Clone();
+    }
+
+    // Keep the crop geometry so OCR boxes can be translated back to the capture.
+    internal static Mat? PreprocessOptionColumnForOcr(Mat frame, Rect colRect)
+    {
+        Rect roi = colRect & new Rect(0, 0, frame.Cols, frame.Rows);
+        if (roi.Width <= 0 || roi.Height <= 0)
+        {
+            return null;
+        }
+
+        using var crop = new Mat(frame, roi);
+        using var converted = new Mat();
+        if (GetOptionBgr(crop, converted) is not { } bgr)
+        {
+            return null;
+        }
+
+        using var ink = new Mat(roi.Height, roi.Width, MatType.CV_8UC3);
+        if (!WriteOptionInk(bgr, ink, minBrightness: 175, maxDistance: 50.0))
+        {
+            return null;
+        }
+
+        var inverted = new Mat();
+        try
+        {
+            Cv2.BitwiseNot(ink, inverted);
+            return inverted;
+        }
+        catch
+        {
+            inverted.Dispose();
+            throw;
+        }
+    }
+
+    internal static bool HasOptionRowVisualSignature(Mat frame, Rect iconRect, bool isHdrCapture)
+    {
+        double scale = Math.Max(0.5, frame.Width / 1920.0);
+        int padding = (int)Math.Round(4 * scale);
+        Rect strip = new Rect(
+            iconRect.Right + padding,
+            iconRect.Y - padding,
+            (int)Math.Round(240 * scale),
+            iconRect.Height + (int)Math.Round(8 * scale)) & new Rect(0, 0, frame.Cols, frame.Rows);
+        if (strip.Width < 24 || strip.Height < 10)
+        {
+            return false;
+        }
+
+        using var crop = new Mat(frame, strip);
+        using var converted = new Mat();
+        if (GetOptionBgr(crop, converted) is not { } bgr)
+        {
+            return false;
+        }
+
+        var pixels = bgr.GetGenericIndexer<Vec3b>();
+        var columns = new int[strip.Width];
+        int textStartWidth = Math.Min(strip.Width, (int)Math.Round(96 * scale));
+        int darkBgPixels = 0;
+        int leftDarkBgPixels = 0;
+        int inkPixels = 0;
+        int leftInkPixels = 0;
+        for (int y = 0; y < strip.Height; y++)
+        {
+            for (int x = 0; x < strip.Width; x++)
+            {
+                var pixel = pixels[y, x];
+                int brightness = Math.Max(pixel.Item2, Math.Max(pixel.Item1, pixel.Item0));
+                if (brightness <= 135)
+                {
+                    darkBgPixels++;
+                    if (x < textStartWidth)
+                    {
+                        leftDarkBgPixels++;
+                    }
+                }
+                else if (isHdrCapture)
+                {
+                    int minChannel = Math.Min(pixel.Item2, Math.Min(pixel.Item1, pixel.Item0));
+                    if (brightness >= 155 && brightness - minChannel <= 65)
+                    {
+                        inkPixels++;
+                        if (x < textStartWidth)
+                        {
+                            leftInkPixels++;
+                        }
+                        columns[x]++;
+                    }
+                }
+                else if (brightness >= 166 && GetOptionInk(pixel, 75.0) > 160)
+                {
+                    inkPixels++;
+                    if (x < textStartWidth)
+                    {
+                        leftInkPixels++;
+                    }
+                    columns[x]++;
+                }
+            }
+        }
+
+        double darkBgRatio = (double)darkBgPixels / (strip.Width * strip.Height);
+        double leftDarkBgRatio = textStartWidth > 0 ? (double)leftDarkBgPixels / (textStartWidth * strip.Height) : 0.0;
+        int inkColumns = columns.Count(n => n >= 2);
+        int leftInkColumns = 0;
+        for (int x = 0; x < textStartWidth; x++)
+        {
+            if (columns[x] >= 2)
+            {
+                leftInkColumns++;
+            }
+        }
+
+        return isHdrCapture
+            ? darkBgRatio >= 0.30
+              && leftDarkBgRatio >= 0.30
+              && inkPixels >= (int)Math.Round(160.0 * scale * scale)
+              && inkColumns >= (int)Math.Round(18.0 * scale)
+              && leftInkPixels >= (int)Math.Round(120.0 * scale * scale)
+              && leftInkColumns >= (int)Math.Round(14.0 * scale)
+            : darkBgRatio >= 0.40
+              && leftDarkBgRatio >= 0.40
+              && inkPixels >= (int)Math.Round(220.0 * scale * scale)
+              && inkColumns >= (int)Math.Round(22.0 * scale)
+              && leftInkPixels >= (int)Math.Round(160.0 * scale * scale)
+              && leftInkColumns >= (int)Math.Round(16.0 * scale);
+    }
+
+    private static Mat? GetOptionBgr(Mat crop, Mat converted)
+    {
+        if (crop.Depth() != MatType.CV_8U)
+        {
+            return null;
+        }
+
+        switch (crop.Channels())
+        {
+            case 3:
+                return crop;
+            case 4:
+                Cv2.CvtColor(crop, converted, ColorConversionCodes.BGRA2BGR);
+                return converted;
+            case 1:
+                Cv2.CvtColor(crop, converted, ColorConversionCodes.GRAY2BGR);
+                return converted;
+            default:
+                return null;
+        }
+    }
+
+    private static bool WriteOptionInk(Mat bgr, Mat output, int minBrightness, double maxDistance, byte[]? columns = null)
+    {
+        var pixels = bgr.GetGenericIndexer<Vec3b>();
+        var inkPixels = output.GetGenericIndexer<Vec3b>();
+        int height = bgr.Rows;
+        int width = bgr.Cols;
+        bool hasInk = false;
+        for (int y = 0; y < height; y++)
+        {
+            for (int x = 0; x < width; x++)
+            {
+                var pixel = pixels[y, x];
+                byte ink = Math.Max(pixel.Item2, Math.Max(pixel.Item1, pixel.Item0)) >= minBrightness
+                    ? GetOptionInk(pixel, maxDistance)
+                    : (byte)0;
+                inkPixels[y, x] = new Vec3b(ink, ink, ink);
+                if (ink > 160)
+                {
+                    hasInk = true;
+                    if (columns is not null && columns[x] < byte.MaxValue)
+                    {
+                        columns[x]++;
+                    }
+                }
+            }
+        }
+
+        return hasInk;
+    }
+
+    private static byte GetOptionInk(Vec3b pixel, double maxDistance)
+    {
+        var lab = RgbToLab(pixel.Item2, pixel.Item1, pixel.Item0);
+        double distance = Math.Min(Distance(lab, Cream), Distance(lab, White));
+        return (byte)Math.Round(Math.Max(0.0, 1.0 - distance / maxDistance) * 255.0);
+    }
+
+    private static (int Left, int Right)? ProjectTextLeftToRight(byte[] columns)
+    {
+        int width = columns.Length;
+        int left = Array.FindIndex(columns, n => n >= 2);
+        if (left < 0)
+        {
+            return null;
+        }
+
+        int maxGap = Math.Max(36, (int)Math.Round(48.0 * width / 280.0));
+        int textMargin = Math.Max(4, (int)Math.Round(8.0 * width / 280.0));
+        int right = left;
+        for (int x = left + 1; x < width; x++)
+        {
+            if (columns[x] >= 2)
+            {
+                right = x;
+            }
+            else if (x - right > maxGap)
+            {
+                break;
+            }
+        }
+
+        return (Math.Max(0, left - textMargin), Math.Min(width, right + 1 + textMargin));
+    }
+
     internal static (int Left, int Right)? ProjectText(byte[] columns)
     {
         int width = columns.Length;

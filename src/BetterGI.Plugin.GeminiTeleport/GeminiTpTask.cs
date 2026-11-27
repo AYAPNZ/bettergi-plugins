@@ -117,6 +117,7 @@ public sealed class GeminiTpTask : ITpTask
         string pluginDataDirectory)
     {
         _runtime = runtime;
+        NavigationPositionCache.InvalidateIfRuntimeChanged(_runtime);
         _config = config;
         _tpConfig = config.TpConfig;
         _settings = settings.Normalize();
@@ -290,6 +291,7 @@ public sealed class GeminiTpTask : ITpTask
             }
             catch (Exception e) when (e is NormalEndException || e is TaskCanceledException)
             {
+                NavigationPositionCache.Invalidate();
                 throw;
             }
             catch (Exception e)
@@ -297,8 +299,15 @@ public sealed class GeminiTpTask : ITpTask
                 lastWasTpPointNotActivate = false;
                 _logger.LogError("传送失败，重试 {Attempt}/3 次，原因：{Msg}", i + 1, e.Message);
                 _logger.LogDebug(e, "传送失败异常详情");
-                _runtime.Input.Foreground.Mouse.LeftButtonUp();
-                await new ReturnMainUiTask(_runtime).Start(_ct);
+                try
+                {
+                    _runtime.Input.Foreground.Mouse.LeftButtonUp();
+                    await new ReturnMainUiTask(_runtime).Start(_ct);
+                }
+                finally
+                {
+                    NavigationPositionCache.Invalidate();
+                }
             }
         }
 
@@ -726,7 +735,8 @@ public sealed class GeminiTpTask : ITpTask
             {
                 if (returningToTeyvat)
                 {
-                    bool hasNearest = TryFindNearestTeyvatCountry(x, y, out string nearestCountry, out Point2f nearestCenter);
+                    bool hasNearest = TryFindNearestTeyvatCountry(
+                        x, y, out string nearestCountry, out Point2f nearestCenter, preferredCountry: country);
                     string targetArea = hasNearest ? nearestCountry : (country ?? "蒙德");
                     var swRes = await _areaSwitchExecutor.SwitchAreaAsync(
                         targetArea,
@@ -876,7 +886,8 @@ public sealed class GeminiTpTask : ITpTask
                 secondarySelectMaxZoom,
                 canUseSecondarySelect,
                 latestOcclusions,
-                knownPlayerWorldPos);
+                knownPlayerWorldPos,
+                EstimateViewportKeyPoints: isTeyvat ? EstimateTeyvatViewportKeyPoints : null);
 
             var planned = TeleportPathPlanner.PlanBestRoute(planInput);
             double effectiveClickMaxZoom = planned.Chosen.UseSecondarySelect
@@ -1071,7 +1082,8 @@ public sealed class GeminiTpTask : ITpTask
                 {
                     _logger.LogWarning("[GeminiGuard] 点击前地图过暗({B:0.0})，触发切区自救", guardDarkVal);
                     latestOcclusions = null;
-                    var (jumpedCenter, jumpedZoom) = await ForceJumpToTargetAreaAsync(x, y, mapName, probe, currentZoom);
+                    var (jumpedCenter, jumpedZoom) = await ForceJumpToTargetAreaAsync(
+                        x, y, mapName, probe, currentZoom, preferredCountry: country);
                     currentZoom = jumpedZoom;
                     if (jumpedCenter is Point2f jc)
                     {
@@ -1238,6 +1250,7 @@ public sealed class GeminiTpTask : ITpTask
                         return null;
                     }
                 });
+            NavigationPositionCache.Invalidate();
 
             probe.CompleteAndLog(success: true);
             return (x, y);
@@ -1264,6 +1277,8 @@ public sealed class GeminiTpTask : ITpTask
         bool forceFirstDrag)
     {
         var failedStarts = new List<Point2d>();
+        var triedRecoveryAreas = new HashSet<string>(StringComparer.Ordinal);
+        bool isTeyvatMap = string.Equals(mapName, MapTypes.Teyvat.ToString(), StringComparison.Ordinal);
         int targetSegments = Math.Max(1, plannedDragSegments);
         int maxEffectiveDrags = Math.Clamp(targetSegments + 2, 4, 7);
         int maxIters = Math.Min(Math.Max(8, _tpConfig.MaxIterations), maxEffectiveDrags + 4);
@@ -1280,6 +1295,54 @@ public sealed class GeminiTpTask : ITpTask
         bool IsTargetSafe() => IsPredictedPointSafelyClickable(
             targetX, targetY, mapName, currentCenter, currentZoom, clickMaxZoom, country,
             dynamicOcclusions: currentOcclusions, requireDynamicSnapshot: true);
+
+        bool TryRelocateForRecovery(out bool targetSafe)
+        {
+            targetSafe = false;
+            var located = TryLocateCenterFull(mapName, currentZoom, out var rect, includeRect: true, UpdateOcclusions);
+            if (located is not Point2f center || (isTeyvatMap && rect is null))
+            {
+                return false;
+            }
+
+            currentCenter = center;
+            if (rect is Rect validRect && IsQuickRectSafelyClickableAfterPostZoom(
+                    mapName, validRect, center, targetX, targetY, currentZoom, clickMaxZoom, country, currentOcclusions))
+            {
+                verifiedRect = validRect;
+                targetSafe = true;
+            }
+            else
+            {
+                targetSafe = IsTargetSafe();
+            }
+
+            return true;
+        }
+
+        async Task<bool> SwitchRecoveryAreaAsync()
+        {
+            var (jumpedCenter, jumpedZoom) = await ForceJumpToTargetAreaAsync(
+                targetX, targetY, mapName, probe, currentZoom, preferredCountry: country, triedAreas: triedRecoveryAreas);
+            currentOcclusions = null;
+            currentZoom = jumpedZoom;
+
+            double recoveryZoom = Math.Min(4.4, _settings.MaxZoomLevel);
+            if (isTeyvatMap && currentZoom < 3.8 && _tpConfig.MapZoomEnabled
+                && recoveryZoom > currentZoom + _tpConfig.PrecisionThreshold
+                && EstimateTeyvatViewportKeyPoints(finalTargetWorld, currentZoom) is < BigMapRegionMatcher.MinReliableTeyvatViewportKeyPoints)
+            {
+                currentZoom = await _zoomExecutor.AdjustZoomAsync(currentZoom, recoveryZoom, ReadCurrentZoomLevel, probe);
+            }
+
+            if (jumpedCenter is not Point2f center)
+            {
+                return false;
+            }
+
+            currentCenter = TryLocateCenterLocal(mapName, center, 350, currentZoom, UpdateOcclusions) ?? center;
+            return true;
+        }
 
         for (int iter = 0; iter < maxIters; iter++)
         {
@@ -1392,6 +1455,13 @@ public sealed class GeminiTpTask : ITpTask
 
                 if (chosenOffset > 40 && rawDist1080 - chosenOffset >= 120)
                 {
+                    if (isTeyvatMap)
+                    {
+                        (chosenOffset, _) = TeleportPathPlanner.SelectDragLandingOffset(
+                            currentCenter, targetX, targetY, currentZoom, rawDist1080, chosenOffset,
+                            EstimateTeyvatViewportKeyPoints);
+                    }
+
                     double ratio = (rawDist1080 - chosenOffset) / rawDist1080;
                     needWorldDx *= ratio;
                     needWorldDy *= ratio;
@@ -1490,7 +1560,6 @@ public sealed class GeminiTpTask : ITpTask
                 }
                 else
                 {
-                    bool isTeyvatMap = string.Equals(mapName, MapTypes.Teyvat.ToString(), StringComparison.Ordinal);
                     double remDx1080 = _effectiveMapScaleFactor * (targetX - currentCenter.X) / effCurrentZoom;
                     double remDy1080 = _effectiveMapScaleFactor * (targetY - currentCenter.Y) / effCurrentZoom;
                     double remDist1080 = Math.Sqrt(remDx1080 * remDx1080 + remDy1080 * remDy1080);
@@ -1542,7 +1611,6 @@ public sealed class GeminiTpTask : ITpTask
                     throw new RetryException("多次拖动定位异常，重新传送");
                 }
 
-                bool isTeyvatMap = string.Equals(mapName, MapTypes.Teyvat.ToString(), StringComparison.Ordinal);
                 if (!isTeyvatMap)
                 {
                     Rect quickRect = TryGetBigMapRectQuick(mapName, currentCenter, currentZoom, out currentOcclusions);
@@ -1568,17 +1636,21 @@ public sealed class GeminiTpTask : ITpTask
                             break;
                         }
                     }
+                }
 
-                    if (anomalyStreak == 1 && currentZoom < 3.8 && _tpConfig.MapZoomEnabled)
+                if (anomalyStreak == 1 && _tpConfig.MapZoomEnabled && currentZoom < (isTeyvatMap ? 5.2 : 3.8))
+                {
+                    // 拉远视口，让周边地形进入画面补足定位特征。
+                    double recoveryZoom = isTeyvatMap
+                        ? Math.Min(currentZoom < 3.8 ? 4.4 : 5.5, _settings.MaxZoomLevel)
+                        : 4.4;
+                    if (recoveryZoom > currentZoom + _tpConfig.PrecisionThreshold)
                     {
-                        // 渊下宫等独立图放大过头会导致特征点过少，先拉远至 4.4 让周边岛屿入镜再试
                         currentOcclusions = null;
-                        currentZoom = await _zoomExecutor.AdjustZoomAsync(currentZoom, 4.4, ReadCurrentZoomLevel, probe);
-                        var afterOut = TryLocateCenterFull(mapName, UpdateOcclusions);
-                        if (afterOut is Point2f pOut)
+                        currentZoom = await _zoomExecutor.AdjustZoomAsync(currentZoom, recoveryZoom, ReadCurrentZoomLevel, probe);
+                        if (TryRelocateForRecovery(out bool targetSafe))
                         {
-                            currentCenter = pOut;
-                            if (IsTargetSafe())
+                            if (targetSafe)
                             {
                                 break;
                             }
@@ -1601,44 +1673,30 @@ public sealed class GeminiTpTask : ITpTask
                         isDark
                             ? $"[GeminiDrag] 识别异常且地图极暗({darkBrightness:0.0})，触发切区恢复"
                             : $"[GeminiDrag] 累计第 {totalAnomalyCount} 次拖动识别异常，强制切区恢复");
-                    var (jumpedCenter, jumpedZoom) = await ForceJumpToTargetAreaAsync(targetX, targetY, mapName, probe, currentZoom);
-                    currentOcclusions = null;
-                    currentZoom = jumpedZoom;
-                    currentCenter = (jumpedCenter is Point2f jc
-                                        ? TryLocateCenterLocal(mapName, jc, 350, currentZoom, UpdateOcclusions)
-                                        : null)
-                                    ?? jumpedCenter
-                                    ?? TryLocateCenterFull(mapName, UpdateOcclusions)
-                                    ?? currentCenter;
-                    anomalyStreak = 0;
-                    continue;
-                }
-
-                // totalAnomalyCount == 1 且非极暗
-                var rec = TryLocateCenterFull(mapName, UpdateOcclusions);
-                if (rec is Point2f p)
-                {
-                    currentCenter = p;
-                    if (IsTargetSafe())
+                    if (!await SwitchRecoveryAreaAsync() && TryRelocateForRecovery(out bool targetSafe) && targetSafe)
                     {
                         break;
                     }
 
                     anomalyStreak = 0;
+                    continue;
+                }
+
+                // totalAnomalyCount == 1 且非极暗
+                if (TryRelocateForRecovery(out bool recoveredTargetSafe))
+                {
+                    if (recoveredTargetSafe)
+                    {
+                        break;
+                    }
                 }
                 else
                 {
                     _logger.LogWarning("[GeminiDrag] 全图 Knn 匹配未命中，立即切区恢复至目标区域");
-                    var (jumpedCenter, jumpedZoom) = await ForceJumpToTargetAreaAsync(targetX, targetY, mapName, probe, currentZoom);
-                    currentOcclusions = null;
-                    currentZoom = jumpedZoom;
-                    if (jumpedCenter is Point2f jc)
-                    {
-                        currentCenter = TryLocateCenterLocal(mapName, jc, 350, currentZoom, UpdateOcclusions) ?? jc;
-                    }
-
-                    anomalyStreak = 0;
+                    await SwitchRecoveryAreaAsync();
                 }
+
+                anomalyStreak = 0;
             }
 
             // 温和高阈值极暗兜底：仅在经历至少 2 轮且仍未进入安全可点区时检查，绝不打断正常跨海拖图
@@ -1652,14 +1710,7 @@ public sealed class GeminiTpTask : ITpTask
                 }
 
                 _logger.LogWarning("[GeminiDrag] 多段拖动后仍处极暗区域({B:0.0})，触发切区恢复", lateDark);
-                var (jumpedCenter, jumpedZoom) = await ForceJumpToTargetAreaAsync(targetX, targetY, mapName, probe, currentZoom);
-                currentOcclusions = null;
-                currentZoom = jumpedZoom;
-                if (jumpedCenter is Point2f jc)
-                {
-                    currentCenter = TryLocateCenterLocal(mapName, jc, 350, currentZoom, UpdateOcclusions) ?? jc;
-                }
-                else
+                if (!await SwitchRecoveryAreaAsync())
                 {
                     (currentCenter, verifiedRect, _, currentZoom) = await LocateInitialBigMapCenterWithRecoveryAsync(
                         mapName, targetX, targetY, currentZoom, updateOcclusions: UpdateOcclusions);
@@ -2360,8 +2411,20 @@ public sealed class GeminiTpTask : ITpTask
         }
     }
 
-    private Point2f? TryLocateCenterFull(string mapName, Action<DynamicBigMapOcclusions?> updateOcclusions)
-        => TryLocateCenterFull(mapName, double.NaN, out _, false, updateOcclusions);
+    private int? EstimateTeyvatViewportKeyPoints(Point2f center, double zoom)
+    {
+        try
+        {
+            var teyvat = MapManager.GetMap(MapTypes.Teyvat, _mapMatchingMethod) as SceneBaseMap;
+            return BigMapRegionMatcher.TryCountTeyvatViewportKeyPoints(teyvat, center, zoom, _effectiveMapScaleFactor, out int count)
+                ? count
+                : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
 
     private Point2f? TryLocateCenterFull(
         string mapName, double currentZoom, out Rect? verifiedRect, bool includeRect = true,
@@ -3289,26 +3352,43 @@ public sealed class GeminiTpTask : ITpTask
         return positions;
     }
 
-    private static bool TryFindNearestTeyvatCountry(double x, double y, out string countryName, out Point2f center)
+    private static bool TryFindNearestTeyvatCountry(
+        double x, double y, out string countryName, out Point2f center,
+        string? preferredCountry = null, IReadOnlySet<string>? excludedCountries = null)
     {
         countryName = string.Empty;
         center = default;
         double minDist = double.MaxValue;
 
-        foreach (var (country, pos) in GetCalibratedCountryPositions())
+        double DistanceTo(double[] pos) => Math.Sqrt(Math.Pow(pos[0] - x, 2) + Math.Pow(pos[1] - y, 2));
+
+        foreach (var (country, pos) in CalibratedTeyvatCountryPositions)
         {
-            if (pos is not { Length: >= 2 })
+            if (excludedCountries?.Contains(country) == true)
             {
                 continue;
             }
 
-            double d = Math.Sqrt(Math.Pow(pos[0] - x, 2) + Math.Pow(pos[1] - y, 2));
+            double d = DistanceTo(pos);
             if (d < minDist)
             {
                 minDist = d;
                 countryName = country;
                 center = new Point2f((float)pos[0], (float)pos[1]);
             }
+        }
+
+        if (string.IsNullOrEmpty(countryName) && excludedCountries is { Count: > 0 })
+        {
+            return TryFindNearestTeyvatCountry(x, y, out countryName, out center);
+        }
+
+        if (preferredCountry is not null && excludedCountries?.Contains(preferredCountry) != true
+            && CalibratedTeyvatCountryPositions.TryGetValue(preferredCountry, out var preferredCenter)
+            && DistanceTo(preferredCenter) <= minDist * 1.25)
+        {
+            countryName = preferredCountry;
+            center = new Point2f((float)preferredCenter[0], (float)preferredCenter[1]);
         }
 
         return !string.IsNullOrEmpty(countryName);
@@ -3319,7 +3399,9 @@ public sealed class GeminiTpTask : ITpTask
         double y,
         string mapName,
         TeleportProbeSession? probe,
-        double? knownZoomBefore = null)
+        double? knownZoomBefore = null,
+        string? preferredCountry = null,
+        ISet<string>? triedAreas = null)
     {
         if (await EnsureBigMapOpenAsync(mapName, "强制切区"))
         {
@@ -3328,7 +3410,9 @@ public sealed class GeminiTpTask : ITpTask
 
         if (string.Equals(mapName, MapTypes.Teyvat.ToString(), StringComparison.Ordinal))
         {
-            if (TryFindNearestTeyvatCountry(x, y, out string targetCountry, out Point2f targetCenter))
+            var excludedCountries = triedAreas as IReadOnlySet<string>
+                ?? (triedAreas is null ? null : new HashSet<string>(triedAreas, StringComparer.Ordinal));
+            if (TryFindNearestTeyvatCountry(x, y, out string targetCountry, out Point2f targetCenter, preferredCountry, excludedCountries))
             {
                 var swRes = await _areaSwitchExecutor.SwitchAreaAsync(
                     targetCountry,
@@ -3337,6 +3421,7 @@ public sealed class GeminiTpTask : ITpTask
                     probe,
                     knownZoomBefore);
 
+                triedAreas?.Add(targetCountry);
                 return (targetCenter, swRes.ZoomAfter);
             }
 
